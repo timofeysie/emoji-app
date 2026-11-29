@@ -21,6 +21,10 @@ export const GAME_LIMITS = {
   /** Characters of pasted text sent to the model. */
   maxSourceLength: 8000,
   maxTitleLength: 100,
+  /** The answer reveal when rounds open by themselves: one digit on the badge. */
+  minRevealSeconds: 3,
+  maxRevealSeconds: 9,
+  defaultRevealSeconds: 5,
 } as const;
 
 export const SLOT_LABELS = ['A', 'B', 'C', 'D', 'E'] as const;

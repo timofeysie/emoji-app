@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { slotLabelValues, type SlotLabel } from '../persistence/domain-types';
+import { REVEAL_SECONDS, slotLabelValues, type SlotLabel } from '../persistence/domain-types';
 
 /**
  * Limits for drafted games (docs/hashbrown/creating-games-with-hashbrown.md,
@@ -16,6 +16,10 @@ export const GAME_DRAFT_LIMITS = {
   maxOptionLength: 60,
   maxSourceLength: 8000,
   maxTitleLength: 100,
+  /** The answer reveal when rounds open by themselves (Improvement 3, R9). */
+  minRevealSeconds: REVEAL_SECONDS.min,
+  maxRevealSeconds: REVEAL_SECONDS.max,
+  defaultRevealSeconds: REVEAL_SECONDS.default,
 } as const;
 
 export const questionFocusValues = ['comprehension', 'vocabulary', 'grammar'] as const;
@@ -50,6 +54,14 @@ export const draftSettingsSchema = z
       .min(GAME_DRAFT_LIMITS.minOptions)
       .max(GAME_DRAFT_LIMITS.maxOptions)
       .default(GAME_DRAFT_LIMITS.defaultOptions),
+    /** Rounds open by themselves in the game it makes: off unless the referee asks (Improvement 3, R4). */
+    autoAdvance: z.boolean().default(false),
+    revealSeconds: z
+      .number()
+      .int()
+      .min(GAME_DRAFT_LIMITS.minRevealSeconds)
+      .max(GAME_DRAFT_LIMITS.maxRevealSeconds)
+      .default(GAME_DRAFT_LIMITS.defaultRevealSeconds),
   })
   .strict();
 

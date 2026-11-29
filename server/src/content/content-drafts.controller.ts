@@ -9,6 +9,7 @@ import { ChapterDraftError, ChapterDraftsService } from './chapter-drafts.servic
 import {
   DEFAULT_LANGUAGE,
   draftSettingsSchema,
+  type DraftSettings,
   GAME_DRAFT_LIMITS,
   gameDraftPayloadSchema,
   gameDraftProblems,
@@ -65,11 +66,18 @@ const updateDraftSchema = z
   .object({
     revision: z.number().int().positive(),
     source: sourceInputSchema.optional(),
-    settings: draftSettingsSchema.optional(),
+    /** Merged over the stored settings: a field left out keeps its value. */
+    settings: draftSettingsSchema.partial().optional(),
     /** Checked against the draft's type. */
     payload: z.unknown().optional(),
   })
   .strict();
+
+/** A draft's settings with the given ones changed; `undefined` keeps the stored value. */
+function mergedSettings(stored: DraftSettings, changes: Partial<DraftSettings>): DraftSettings {
+  const defined = Object.fromEntries(Object.entries(changes).filter(([, value]) => value !== undefined));
+  return { ...stored, ...defined };
+}
 
 const shareDraftSchema = z.object({ shared: z.boolean() }).strict();
 const acceptDraftSchema = z.object({ revision: z.number().int().positive() }).strict();
@@ -141,6 +149,9 @@ export class ContentDraftsController {
           payload: copied,
           settings: {
             ...settings,
+            // A duplicate runs like its original (Improvement 3, R4).
+            autoAdvance: game.autoAdvance,
+            revealSeconds: game.revealSeconds,
             questionCount: Math.max(1, copied.questions.length),
             optionsPerQuestion: Math.min(GAME_DRAFT_LIMITS.maxOptions, Math.max(GAME_DRAFT_LIMITS.minOptions, widest)),
           },
@@ -245,7 +256,7 @@ export class ContentDraftsController {
         editorUserId: userId,
         changes: {
           ...(sourceId !== undefined ? { sourceId } : {}),
-          ...(settings ? { settings } : {}),
+          ...(settings ? { settings: mergedSettings(draft.settings, settings) } : {}),
           ...payloadChanges,
         },
       });
@@ -354,6 +365,8 @@ export class ContentDraftsController {
           remixedFromGameId: draft.remixedFromGameId,
         },
         questions: gameDraftQuestions(payload.data),
+        autoAdvance: draft.settings.autoAdvance,
+        revealSeconds: draft.settings.revealSeconds,
       });
       const accepted = await this.drafts.updateDraft({
         draftId,

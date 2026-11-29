@@ -4,7 +4,7 @@ Follow-ups to [`creating-games-with-hashbrown.md`](creating-games-with-hashbrown
 (H0–H4 built). The decisions there (G1–G15) still apply. This doc only adds
 what each improvement needs.
 
-**Status:** planned 2026-11-23. I1a and I1b built 2026-11-28, see [I1a: what was built](#i1a-what-was-built) and [I1b: what was built](#i1b-what-was-built). Improvement 2 built 2026-11-29. Improvement 3 planned 2026-11-29 (revised the same day: off by default, reveal time setting). I3a built 2026-11-29, see [I3a: what was built](#i3a-what-was-built).
+**Status:** planned 2026-11-23. I1a and I1b built 2026-11-28, see [I1a: what was built](#i1a-what-was-built) and [I1b: what was built](#i1b-what-was-built). Improvement 2 built 2026-11-29. Improvement 3 planned 2026-11-29 (revised the same day: off by default, reveal time setting). I3a and I3b built 2026-11-29, see [I3a: what was built](#i3a-what-was-built) and [I3b: what was built](#i3b-what-was-built).
 
 ---
 
@@ -468,7 +468,7 @@ question: *does this game advance by itself?*
 | # | Milestone | Depends on |
 | --- | --- | --- |
 | I3a ✅ | **Rename** `LeitnerFlowService` to `RoundFlowService` (R3). No behaviour change: all tests pass unchanged apart from names. | — |
-| I3b | **Server:** `Game.autoAdvance` and `revealSeconds`, `advancesByItself` and `revealMsOf`, the six checks, the draft settings and Create game, Duplicate, `POST /api/games` and the settings endpoint, auto-end for class games, specs. | I3a |
+| I3b ✅ | **Server:** `Game.autoAdvance` and `revealSeconds`, `advancesByItself` and `revealMsOf`, the six checks, the draft settings and Create game, Duplicate, `POST /api/games` and the settings endpoint, auto-end for class games, specs. | I3a |
 | I3c | **Client and docs:** the Draft Game checkbox and reveal time, the game page settings, the `proposeGame` options and prompt line, the Playwright spec, `leitner-method.md`, `multiplayer-mode.md`, `CLAUDE.md`. | I3b |
 
 ### I3a: what was built
@@ -490,7 +490,59 @@ question: *does this game advance by itself?*
 - `docs/xAPI/leitner-method.md` → Continuous flow names the new file,
   class and constants.
 
+### I3b: what was built
 
+- **Limits:** `REVEAL_SECONDS = { min: 3, max: 9, default: 5 }` in
+  `persistence/domain-types.ts`. `GAME_DRAFT_LIMITS` and the client's
+  `GAME_LIMITS` gained `minRevealSeconds`, `maxRevealSeconds` and
+  `defaultRevealSeconds` (the comparison spec keeps them equal).
+- **Games:** `gameSchema` has `autoAdvance` and `revealSeconds` (3–9), with
+  no defaults. `roundSettingsOf(game)` (`game-data.repository.ts`) reads
+  them as they apply: missing means off and 5 s, and Leitner games always
+  advance. `GameDetail`, `GameSummary` and `GameForDraft` carry both.
+- **The rule:** `advancesByItself(game)` and `revealMsOf(game)` in
+  `games/round-flow.service.ts`. They replace the Leitner-only checks in
+  `onGameState`, `onQuestionClosed`, `openNext` and `end`, the `autoNext`
+  flag in `QuestionCloser`, and Start Game in `GameFlowController`. The
+  `next` and `end` waits use the game's reveal time; `start` stays 5 s.
+  The only remaining kind check is the Leitner auto-export, which stays
+  Leitner-only (R7).
+- **Switching off while paused:** `onGameState` cancels any pending timer
+  for a game that no longer advances by itself, and `openNext` / `end`
+  re-read the game, so a timer already running opens nothing.
+- **Auto-end for class games:** `setAutoEnd` already ran the End Game
+  transition, so a class game now ends by itself after its final reveal.
+  It isn't exported automatically.
+- **Drafts:** `draftSettingsSchema` has `autoAdvance` (default `false`)
+  and `revealSeconds` (default 5), stored in the draft's `settings`
+  subdocument. Drafts saved before this read as off and 5 s. Create game
+  passes both to `createGameWithQuestions`. Duplicate copies the source
+  game's values.
+- **Draft updates merge settings** (not in the plan):
+  `PATCH /api/content/drafts/:id` takes a partial `settings` and merges it
+  over the stored one, so the current client, which doesn't send the new
+  fields yet, can't reset them.
+- **`POST /api/games`** takes optional `autoAdvance` and `revealSeconds`.
+- **`POST /api/games/:id/settings`** `{ autoAdvance?, revealSeconds? }`:
+  referee only, `409` while active, `400` for `autoAdvance` on a Leitner
+  game (its reveal time can change), `400` for a reveal outside 3–9 or an
+  empty body. Answers with the effective values.
+- **Specs** (557 server tests pass):
+  - `round-flow.service.spec.ts`: the rule, and a class game with the
+    setting through start, next and end; an 8 s reveal; switched off
+    while paused.
+  - `question-closer.spec.ts` (new): `autoNext` with and without the
+    setting.
+  - `game-flow.controller.spec.ts`: Start Game counts down only with the
+    setting; `POST /api/games` with the settings; the settings endpoint.
+  - `content-drafts.controller.spec.ts` and `game-draft.spec.ts`: the draft
+    defaults and range, Create game, Duplicate, and the merge on update.
+
+One full test run during the work had a single failure that didn't show
+which test; the next five full runs all passed. Worth watching for a flaky
+test.
+
+### Decided questions (2026-11-29)
 
 - **A round time limit:** not needed. A player who never answers holds
   the class until the referee closes the round (R8).

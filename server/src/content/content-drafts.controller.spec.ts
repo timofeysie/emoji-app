@@ -53,7 +53,7 @@ function draftRecord(overrides: Partial<ContentDraftRecord> = {}): ContentDraftR
     sourceId: SOURCE_ID,
     title: payload.title,
     payload,
-    settings: { mix: 'vocabulary', questionCount: 10, optionsPerQuestion: 4 },
+    settings: { mix: 'vocabulary', questionCount: 10, optionsPerQuestion: 4, autoAdvance: false, revealSeconds: 5 },
     problems: [],
     status: 'draft',
     shared: false,
@@ -148,7 +148,7 @@ describe('ContentDraftsController', () => {
           ownerUserId: OWNER,
           sourceId: SOURCE_ID,
           payload: null,
-          settings: { mix: 'vocabulary', questionCount: 10, optionsPerQuestion: 4 },
+          settings: { mix: 'vocabulary', questionCount: 10, optionsPerQuestion: 4, autoAdvance: false, revealSeconds: 5 },
           problems: [{ path: 'questions', message: 'No questions yet' }],
         }),
       );
@@ -163,6 +163,8 @@ describe('ContentDraftsController', () => {
     it('duplicates any class game into a draft of the caller’s own, keeping its source', async () => {
       games.getGameForDraft.mockResolvedValue({
         id: GAME_ID,
+        autoAdvance: true,
+        revealSeconds: 8,
         title: 'Story quiz',
         kind: 'class',
         contentSourceId: SOURCE_ID,
@@ -176,13 +178,14 @@ describe('ContentDraftsController', () => {
           sourceId: SOURCE_ID,
           title: 'Story quiz (copy)',
           remixedFromGameId: GAME_ID,
-          settings: { mix: 'vocabulary', questionCount: 1, optionsPerQuestion: 4 },
+          // It runs like its original (Improvement 3, R4).
+          settings: { mix: 'vocabulary', questionCount: 1, optionsPerQuestion: 4, autoAdvance: true, revealSeconds: 8 },
         }),
       );
     });
 
     it('won’t duplicate a Leitner game', async () => {
-      games.getGameForDraft.mockResolvedValue({ id: GAME_ID, title: 'L', kind: 'leitner-solo', contentSourceId: null, questions: [] });
+      games.getGameForDraft.mockResolvedValue({ id: GAME_ID, title: 'L', kind: 'leitner-solo', autoAdvance: false, revealSeconds: 5, contentSourceId: null, questions: [] });
       const { status } = await call((res) => controller.createDraft({ type: 'game', fromGameId: GAME_ID }, res, as(OWNER)));
       expect(status).toBe(400);
       expect(drafts.createDraft).not.toHaveBeenCalled();
@@ -217,6 +220,21 @@ describe('ContentDraftsController', () => {
   });
 
   describe('update', () => {
+    it('keeps the settings a client leaves out, such as an older page without the round settings', async () => {
+      drafts.getDraft.mockResolvedValue(draftRecord({ settings: { mix: 'vocabulary', questionCount: 10, optionsPerQuestion: 4, autoAdvance: true, revealSeconds: 8 } }));
+      const { status } = await call((res) =>
+        controller.updateDraft(DRAFT_ID, { revision: 3, settings: { mix: 'grammar', questionCount: 12, optionsPerQuestion: 4 } }, res, as(OWNER)),
+      );
+      expect(status).toBe(200);
+      expect(drafts.updateDraft).toHaveBeenCalledWith(
+        expect.objectContaining({
+          changes: expect.objectContaining({
+            settings: { mix: 'grammar', questionCount: 12, optionsPerQuestion: 4, autoAdvance: true, revealSeconds: 8 },
+          }),
+        }),
+      );
+    });
+
     it('saves the payload with its title and problems, against the revision it was made from', async () => {
       const broken = { ...payload, questions: [{ ...payload.questions[0], options: payload.questions[0].options.map((o) => ({ ...o, isCorrect: true })) }] };
       const { status } = await call((res) => controller.updateDraft(DRAFT_ID, { revision: 3, payload: broken }, res, as(OWNER)));
@@ -276,6 +294,9 @@ describe('ContentDraftsController', () => {
             ],
           },
         ],
+        // The referee opens each round unless the draft says otherwise (Improvement 3, R4).
+        autoAdvance: false,
+        revealSeconds: 5,
       });
       expect(drafts.updateDraft).toHaveBeenCalledWith(
         expect.objectContaining({ revision: 3, changes: { status: 'accepted', resultGameId: GAME_ID, shared: false } }),
@@ -298,6 +319,13 @@ describe('ContentDraftsController', () => {
       drafts.updateDraft.mockResolvedValue(null);
       expect((await call((res) => controller.acceptDraft(DRAFT_ID, { revision: 3 }, res, as(OWNER)))).status).toBe(409);
       expect(games.deleteGame).toHaveBeenCalledWith(GAME_ID);
+    });
+
+    it('gives the game the draft’s round settings', async () => {
+      const base = draftRecord();
+      drafts.getDraft.mockResolvedValue(draftRecord({ settings: { ...base.settings, autoAdvance: true, revealSeconds: 7 } }));
+      await call((res) => controller.acceptDraft(DRAFT_ID, { revision: 3 }, res, as(OWNER)));
+      expect(games.createGameWithQuestions).toHaveBeenCalledWith(expect.objectContaining({ autoAdvance: true, revealSeconds: 7 }));
     });
 
     it('records the game a duplicate came from', async () => {
@@ -353,11 +381,11 @@ describe('ContentDraftsController', () => {
     });
 
     it('Save as library chapter reuses the game’s kept source, and refuses a game with none', async () => {
-      games.getGameForDraft.mockResolvedValueOnce({ id: GAME_ID, title: 'Quiz', kind: 'class', contentSourceId: SOURCE_ID, questions: [] });
+      games.getGameForDraft.mockResolvedValueOnce({ id: GAME_ID, title: 'Quiz', kind: 'class', autoAdvance: false, revealSeconds: 5, contentSourceId: SOURCE_ID, questions: [] });
       expect((await call((res) => controller.createDraft({ type: 'chapter', fromGameId: GAME_ID }, res, as(OTHER)))).status).toBe(201);
       expect(drafts.createDraft).toHaveBeenCalledWith(expect.objectContaining({ ownerUserId: OTHER, sourceId: SOURCE_ID }));
 
-      games.getGameForDraft.mockResolvedValueOnce({ id: GAME_ID, title: 'Quiz', kind: 'class', contentSourceId: null, questions: [] });
+      games.getGameForDraft.mockResolvedValueOnce({ id: GAME_ID, title: 'Quiz', kind: 'class', autoAdvance: false, revealSeconds: 5, contentSourceId: null, questions: [] });
       expect((await call((res) => controller.createDraft({ type: 'chapter', fromGameId: GAME_ID }, res, as(OTHER)))).status).toBe(400);
     });
 

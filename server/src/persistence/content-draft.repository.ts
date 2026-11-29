@@ -2,7 +2,7 @@ import { createHash } from 'crypto';
 import { Injectable } from '@nestjs/common';
 import { Types } from 'mongoose';
 import type { DraftProblem, DraftSettings } from '../content/game-draft';
-import { ContentDraftStatus, ContentDraftType } from './domain-types';
+import { ContentDraftStatus, ContentDraftType, REVEAL_SECONDS } from './domain-types';
 import { MongoService } from './mongo.service';
 import { asObjectId } from './models';
 
@@ -97,6 +97,9 @@ function toDraftRecord(draft: LeanDraft): ContentDraftRecord {
       mix: draft.settings.mix,
       questionCount: draft.settings.questionCount,
       optionsPerQuestion: draft.settings.optionsPerQuestion,
+      // Drafts saved before Improvement 3 have neither.
+      autoAdvance: draft.settings.autoAdvance ?? false,
+      revealSeconds: draft.settings.revealSeconds ?? REVEAL_SECONDS.default,
     },
     problems: (draft.problems ?? []).map(({ path, message }) => ({ path, message })),
     status: draft.status as ContentDraftStatus,

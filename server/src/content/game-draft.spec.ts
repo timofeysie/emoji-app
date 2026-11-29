@@ -87,8 +87,18 @@ describe('game draft rules', () => {
     expect(gameDraftPayloadSchema.safeParse({ ...draft(), extra: true }).success).toBe(false);
   });
 
-  it('defaults the settings to the vocabulary mix, 10 questions and 4 options', () => {
-    expect(draftSettingsSchema.parse({})).toEqual({ mix: 'vocabulary', questionCount: 10, optionsPerQuestion: 4 });
+  it('defaults the settings to the vocabulary mix, 10 questions, 4 options, and rounds the referee opens', () => {
+    expect(draftSettingsSchema.parse({})).toEqual({
+      mix: 'vocabulary',
+      questionCount: 10,
+      optionsPerQuestion: 4,
+      autoAdvance: false,
+      revealSeconds: 5,
+    });
+    // One digit on the badge (Improvement 3, R9).
+    expect(draftSettingsSchema.parse({ autoAdvance: true, revealSeconds: 9 })).toMatchObject({ autoAdvance: true, revealSeconds: 9 });
+    expect(draftSettingsSchema.safeParse({ revealSeconds: 2 }).success).toBe(false);
+    expect(draftSettingsSchema.safeParse({ revealSeconds: 10 }).success).toBe(false);
     expect(draftSettingsSchema.safeParse({ optionsPerQuestion: 6 }).success).toBe(false);
     // Counts the user gave in the chat.
     expect(draftSettingsSchema.parse({ mix: 'custom' }).mix).toBe('custom');

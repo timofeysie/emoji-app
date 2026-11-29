@@ -162,7 +162,7 @@ export function draftOf(payload: ChapterDraftPayload, overrides: Partial<Content
     sourceId: '6650f00000000000000000a1',
     title: payload.titleNative,
     payload,
-    settings: { mix: 'vocabulary', questionCount: 10, optionsPerQuestion: 4 },
+    settings: { mix: 'vocabulary', questionCount: 10, optionsPerQuestion: 4, autoAdvance: false, revealSeconds: 5 },
     problems: [],
     status: 'draft',
     shared: false,

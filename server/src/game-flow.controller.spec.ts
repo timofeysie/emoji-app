@@ -57,6 +57,7 @@ describe('GameFlowController', () => {
     syncStationRoster: jest.fn(),
     getOpenQuestionId: jest.fn(),
     recordExportFailure: jest.fn(),
+    updateRoundSettings: jest.fn(),
   } as unknown as jest.Mocked<GameDataRepository>;
 
   const badgeStateService: jest.Mocked<
@@ -92,6 +93,8 @@ describe('GameFlowController', () => {
       origin: null,
       exportError: null,
       exportAttemptedAt: null,
+      autoAdvance: false,
+      revealSeconds: 5,
       state: 'lobby',
       createdAt: new Date().toISOString(),
       startedAt: null,
@@ -232,6 +235,16 @@ describe('GameFlowController', () => {
     expect(res.json).toHaveBeenCalledWith({ gameId: '507f1f77bcf86cd799439011' });
   });
 
+  it('creates a game whose rounds open by themselves when asked, within the reveal the badge can show', async () => {
+    repository.createGame.mockResolvedValue('507f1f77bcf86cd799439011');
+    await controller.createGame({ title: 'Quiz', autoAdvance: true, revealSeconds: 7 }, createResponseMock() as unknown as Response, referee);
+    expect(repository.createGame).toHaveBeenCalledWith({ title: 'Quiz', autoAdvance: true, revealSeconds: 7, createdByUserId: REFEREE_USER_ID });
+
+    const res = createResponseMock();
+    await controller.createGame({ title: 'Quiz', revealSeconds: 12 }, res as unknown as Response, referee);
+    expect(res.status).toHaveBeenCalledWith(400);
+  });
+
   it('lists only joined players in student play', async () => {
     const res = createResponseMock();
     repository.getGameDetail.mockResolvedValue({
@@ -242,6 +255,8 @@ describe('GameFlowController', () => {
       origin: null,
       exportError: null,
       exportAttemptedAt: null,
+      autoAdvance: false,
+      revealSeconds: 5,
       state: 'active',
       createdAt: new Date().toISOString(),
       startedAt: new Date().toISOString(),
@@ -272,6 +287,8 @@ describe('GameFlowController', () => {
       origin: null,
       exportError: null,
       exportAttemptedAt: null,
+      autoAdvance: false,
+      revealSeconds: 5,
       state: 'active',
       createdAt: new Date().toISOString(),
       startedAt: new Date().toISOString(),
@@ -349,6 +366,8 @@ describe('GameFlowController', () => {
       origin: null,
       exportError: null,
       exportAttemptedAt: null,
+      autoAdvance: false,
+      revealSeconds: 5,
       state: 'active',
       createdAt: new Date().toISOString(),
       startedAt: new Date().toISOString(),
@@ -458,6 +477,8 @@ describe('GameFlowController', () => {
       origin: null,
       exportError: null,
       exportAttemptedAt: null,
+      autoAdvance: false,
+      revealSeconds: 5,
       state: 'active',
       createdAt: new Date().toISOString(),
       startedAt: new Date().toISOString(),
@@ -572,6 +593,8 @@ describe('GameFlowController', () => {
       origin: null,
       exportError: null,
       exportAttemptedAt: null,
+      autoAdvance: false,
+      revealSeconds: 5,
       state: 'active',
       createdAt: new Date().toISOString(),
       startedAt: new Date().toISOString(),
@@ -803,6 +826,8 @@ describe('GameFlowController', () => {
       origin: null,
       exportError: null,
       exportAttemptedAt: null,
+      autoAdvance: false,
+      revealSeconds: 5,
       state: 'active',
       createdAt: new Date().toISOString(),
       startedAt: new Date().toISOString(),
@@ -927,6 +952,51 @@ describe('GameFlowController', () => {
     consoleError.mockRestore();
   });
 
+  describe('POST /api/games/:gameId/settings', () => {
+    const GAME = '507f1f77bcf86cd799439011';
+    const stored = (overrides: Record<string, unknown> = {}) => ({
+      id: GAME,
+      title: 'Story quiz',
+      kind: 'class',
+      state: 'ready',
+      autoAdvance: false,
+      revealSeconds: 5,
+      questions: [],
+      boundPairs: [],
+      ...overrides,
+    });
+
+    async function post(body: unknown): Promise<{ status: number; body: Record<string, unknown> }> {
+      const res = createResponseMock();
+      await controller.setRoundSettings(GAME, body, res as unknown as Response);
+      return { status: res.status.mock.calls[0][0], body: res.json.mock.calls[0][0] };
+    }
+
+    it('turns rounds that open by themselves on, with a reveal time, while the game is not being played', async () => {
+      repository.getGameDetail
+        .mockResolvedValueOnce(stored() as never)
+        .mockResolvedValueOnce(stored({ autoAdvance: true, revealSeconds: 8 }) as never);
+      const { status, body } = await post({ autoAdvance: true, revealSeconds: 8 });
+      expect(status).toBe(200);
+      expect(repository.updateRoundSettings).toHaveBeenCalledWith(GAME, { autoAdvance: true, revealSeconds: 8 });
+      expect(body).toEqual({ ok: true, autoAdvance: true, revealSeconds: 8 });
+    });
+
+    it('refuses an active game, autoAdvance on a Leitner game, a reveal the badge cannot show, and an empty body', async () => {
+      repository.getGameDetail.mockResolvedValue(stored({ state: 'active' }) as never);
+      expect((await post({ autoAdvance: true })).status).toBe(409);
+
+      repository.getGameDetail.mockResolvedValue(stored({ kind: 'leitner-solo', autoAdvance: true }) as never);
+      expect((await post({ autoAdvance: false })).status).toBe(400);
+      // A Leitner game's reveal can change.
+      expect((await post({ revealSeconds: 7 })).status).toBe(200);
+
+      expect((await post({ revealSeconds: 10 })).status).toBe(400);
+      expect((await post({})).status).toBe(400);
+      expect(repository.updateRoundSettings).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('POST /api/games/:gameId/state', () => {
     it('returns 400 when gameId is not a valid ObjectId', async () => {
       const res = createResponseMock();
@@ -1035,6 +1105,8 @@ describe('GameFlowController', () => {
         origin: null,
         exportError: null,
         exportAttemptedAt: null,
+        autoAdvance: true,
+        revealSeconds: 5,
         state: 'active' as const,
         createdAt: new Date().toISOString(),
         startedAt: null,
@@ -1052,6 +1124,46 @@ describe('GameFlowController', () => {
       expect(repository.openNextQuestionForGame).not.toHaveBeenCalled();
       expect(roundFlow.onGameState).toHaveBeenCalledWith(leitnerGame, 'active');
       expect(res.status).toHaveBeenCalledWith(200);
+    });
+
+    it('counts a class game whose rounds open by themselves down into round 1, and opens it at once otherwise', async () => {
+      const roundFlow = { onGameState: jest.fn(), countdown: jest.fn(), setAutoEnd: jest.fn() };
+      const flowController = new GameFlowController(
+        repository,
+        badgeStateService as unknown as BadgeStateService,
+        nfcCardService,
+        gameExportService as unknown as GameExportService,
+        roundFlow as unknown as RoundFlowService,
+      );
+      const classGame = (autoAdvance: boolean) => ({
+        id: '507f1f77bcf86cd799439011',
+        title: 'Story quiz',
+        kind: 'class' as const,
+        leitner: null,
+        origin: null,
+        exportError: null,
+        exportAttemptedAt: null,
+        autoAdvance,
+        revealSeconds: 5,
+        state: 'active' as const,
+        createdAt: new Date().toISOString(),
+        startedAt: null,
+        endedAt: null,
+        questions: [],
+        boundPairs: [],
+      });
+      repository.setGameState.mockResolvedValue({ gameId: '507f1f77bcf86cd799439011', state: 'active' });
+      repository.getStationNamesByGameId.mockResolvedValue(['white']);
+
+      repository.getGameDetail.mockResolvedValue(classGame(true));
+      await flowController.setGameState('507f1f77bcf86cd799439011', { state: 'active' }, createResponseMock() as unknown as Response);
+      expect(repository.openNextQuestionForGame).not.toHaveBeenCalled();
+      expect(roundFlow.onGameState).toHaveBeenCalledWith(classGame(true), 'active');
+
+      repository.getGameDetail.mockResolvedValue(classGame(false));
+      repository.openNextQuestionForGame.mockResolvedValue(null);
+      await flowController.setGameState('507f1f77bcf86cd799439011', { state: 'active' }, createResponseMock() as unknown as Response);
+      expect(repository.openNextQuestionForGame).toHaveBeenCalledTimes(1);
     });
 
     it('emits enriched per-pair game.ended when game completes', async () => {
@@ -1145,6 +1257,8 @@ describe('GameFlowController', () => {
         origin: null,
         exportError: null,
         exportAttemptedAt: null,
+        autoAdvance: true,
+        revealSeconds: 5,
         state: 'completed' as const,
         createdAt: new Date().toISOString(),
         startedAt: null,

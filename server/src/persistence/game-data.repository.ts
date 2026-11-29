@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { ClientSession, Types } from 'mongoose';
 import { MongoService } from './mongo.service';
-import { GameKind, GameState, LeitnerPickReason, LeitnerScope, PlayMode, QuestionMode, SlotLabel } from './domain-types';
+import { GameKind, GameState, LeitnerPickReason, LeitnerScope, PlayMode, QuestionMode, REVEAL_SECONDS, SlotLabel } from './domain-types';
 import type { LearningTag } from '../learning/learning-object';
 import { asObjectId } from './models';
 import { shortCardLabel } from '../nfc-card.service';
@@ -9,7 +9,23 @@ import { shortCardLabel } from '../nfc-card.service';
 export type CreateGameInput = {
   title: string;
   createdByUserId: string;
+} & Partial<RoundSettings>;
+
+/** A class game's round flow (docs/hashbrown/creating-games-with-hashbrown-improvements.md, Improvement 3). */
+export type RoundSettings = {
+  /** Rounds open by themselves. Leitner games always do (R1). */
+  autoAdvance: boolean;
+  /** The answer reveal before the next round opens, or the game ends (R9). */
+  revealSeconds: number;
 };
+
+/** A stored game's settings as they apply: missing means off and the default reveal; Leitner games always advance. */
+export function roundSettingsOf(game: { kind?: string | null; autoAdvance?: boolean | null; revealSeconds?: number | null }): RoundSettings {
+  return {
+    autoAdvance: game.kind === 'leitner-solo' || game.autoAdvance === true,
+    revealSeconds: game.revealSeconds ?? REVEAL_SECONDS.default,
+  };
+}
 
 /** How a game was made when not by hand (`Game.origin`). */
 export type GameOrigin = {
@@ -20,7 +36,7 @@ export type GameOrigin = {
 };
 
 /** A class game as Duplicate copies it into a draft. */
-export type GameForDraft = {
+export type GameForDraft = RoundSettings & {
   id: string;
   title: string;
   kind: GameKind;
@@ -133,7 +149,7 @@ export type StationRosterChange = {
   skipped: string[];
 };
 
-export type GameSummary = {
+export type GameSummary = RoundSettings & {
   id: string;
   title: string;
   state: GameState;
@@ -218,7 +234,7 @@ export type GameGuessChartPayload = {
   }>;
 };
 
-export type GameDetail = {
+export type GameDetail = RoundSettings & {
   id: string;
   title: string;
   state: GameState;
@@ -363,6 +379,8 @@ export class GameDataRepository {
       title: input.title,
       createdByUserId: asObjectId(input.createdByUserId),
       state: 'draft',
+      ...(input.autoAdvance !== undefined ? { autoAdvance: input.autoAdvance } : {}),
+      ...(input.revealSeconds !== undefined ? { revealSeconds: input.revealSeconds } : {}),
     });
     return created._id.toString();
   }
@@ -406,13 +424,15 @@ export class GameDataRepository {
     createdByUserId: string;
     origin: GameOrigin;
     questions: Array<Omit<CreateQuestionInput, 'gameId' | 'createdByUserId' | 'learning'>>;
-  }): Promise<string> {
+  } & RoundSettings): Promise<string> {
     const { Game } = this.mongoService.getModels();
     const created = await Game.create({
       title: input.title,
       createdByUserId: asObjectId(input.createdByUserId),
       state: 'draft',
       kind: 'class',
+      autoAdvance: input.autoAdvance,
+      revealSeconds: input.revealSeconds,
       origin: {
         kind: input.origin.kind,
         contentSourceId: input.origin.contentSourceId ? asObjectId(input.origin.contentSourceId) : null,
@@ -432,6 +452,17 @@ export class GameDataRepository {
     return gameId;
   }
 
+  /**
+   * Changes a game's round settings (Improvement 3, R6). The controller
+   * refuses an active game and `autoAdvance` on a Leitner game.
+   * @returns false when there is no such game
+   */
+  async updateRoundSettings(gameId: string, settings: Partial<RoundSettings>): Promise<boolean> {
+    const { Game } = this.mongoService.getModels();
+    const result = await Game.updateOne({ _id: asObjectId(gameId) }, { $set: settings }, { runValidators: true });
+    return result.matchedCount > 0;
+  }
+
   /** The game's questions and options in play order, for Duplicate. Archived rounds are left out. */
   async getGameForDraft(gameId: string): Promise<GameForDraft | null> {
     const { Game, Question, AnswerOption } = this.mongoService.getModels();
@@ -447,6 +478,7 @@ export class GameDataRepository {
       id: (game._id as Types.ObjectId).toString(),
       title: game.title,
       kind: (game.kind ?? 'class') as GameKind,
+      ...roundSettingsOf(game),
       contentSourceId: game.origin?.contentSourceId ? (game.origin.contentSourceId as Types.ObjectId).toString() : null,
       questions: questions.map((question) => ({
         text: question.text,
@@ -1673,6 +1705,7 @@ export class GameDataRepository {
       title: g.title,
       state: g.state as GameState,
       kind: (g.kind ?? 'class') as GameKind,
+      ...roundSettingsOf(g),
       createdAt: (g as unknown as { createdAt: Date }).createdAt.toISOString(),
       startedAt: g.startedAt ? g.startedAt.toISOString() : null,
       endedAt: g.endedAt ? g.endedAt.toISOString() : null,
@@ -1727,6 +1760,7 @@ export class GameDataRepository {
       title: game.title,
       state: game.state as GameState,
       kind: (game.kind ?? 'class') as GameKind,
+      ...roundSettingsOf(game),
       leitner: game.leitner
         ? {
             playerId: (game.leitner.playerId as Types.ObjectId).toString(),

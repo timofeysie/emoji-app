@@ -2,11 +2,12 @@ import { Body, Controller, Get, Param, Post, Req, Res, UseGuards } from '@nestjs
 import type { Response } from 'express';
 import { z, ZodError } from 'zod';
 import { cardSlotProblem, GameDataRepository } from './persistence/game-data.repository';
+import { REVEAL_SECONDS } from './persistence/domain-types';
 import { learningTagSchema } from './learning/learning-object';
 import { BadgeStateService } from './badge-state.service';
 import { NfcCardService, shortCardLabel } from './nfc-card.service';
 import { QuestionCloser } from './question-closer';
-import { RoundFlowService } from './games/round-flow.service';
+import { advancesByItself, RoundFlowService } from './games/round-flow.service';
 import { broadcastBindingsChanged, reportRosterChange } from './station-roster-sync';
 import { GameExportService, type GameExportOutcome } from './xapi/game-export.service';
 import { RefereeGuard, refereeUserIdOf, type RefereeRequest } from './referee.guard';
@@ -28,9 +29,23 @@ const gameLifecycleStateSchema = z.enum([
 ]);
 
 /** `createdByUserId` comes from the token (RefereeGuard); a body value is ignored. */
+const autoAdvanceSchema = z.boolean();
+const revealSecondsSchema = z.number().int().min(REVEAL_SECONDS.min).max(REVEAL_SECONDS.max);
+
 const createGameSchema = z.object({
   title: z.string().min(1),
+  /** Off unless asked (docs/hashbrown/creating-games-with-hashbrown-improvements.md, R5). */
+  autoAdvance: autoAdvanceSchema.optional(),
+  revealSeconds: revealSecondsSchema.optional(),
 });
+
+/** Improvement 3, R6: either or both. */
+const roundSettingsSchema = z
+  .object({ autoAdvance: autoAdvanceSchema.optional(), revealSeconds: revealSecondsSchema.optional() })
+  .strict()
+  .refine((body) => body.autoAdvance !== undefined || body.revealSeconds !== undefined, {
+    message: 'Send autoAdvance, revealSeconds or both',
+  });
 
 const addParticipantSchema = z
   .object({
@@ -133,7 +148,7 @@ export class GameFlowController {
     private readonly roundFlow?: RoundFlowService,
   ) {
     this.questionCloser = new QuestionCloser(gameDataRepository, badgeStateService, roundFlow);
-    // A Leitner game ends by itself after its final round, like End Game.
+    // A game whose rounds open by themselves ends after its final round, like End Game.
     roundFlow?.setAutoEnd(async (gameId) => {
       await this.applyGameState(gameId, 'completed');
     });
@@ -416,6 +431,46 @@ export class GameFlowController {
     }
   }
 
+  /**
+   * A game's round settings (docs/hashbrown/creating-games-with-hashbrown-improvements.md,
+   * R6): whether rounds open by themselves, and the answer reveal. Not while
+   * the game is active: they take effect at the next Start Game or Resume.
+   */
+  @Post('games/:gameId/settings')
+  @UseGuards(RefereeGuard)
+  async setRoundSettings(@Param('gameId') gameId: string, @Body() body: unknown, @Res() res: Response): Promise<void> {
+    const gameIdResult = objectIdSchema.safeParse(gameId);
+    const payloadResult = roundSettingsSchema.safeParse(body);
+    if (!gameIdResult.success || !payloadResult.success) {
+      const details = [
+        ...(!gameIdResult.success ? getValidationErrors(gameIdResult.error) : []),
+        ...(!payloadResult.success ? getValidationErrors(payloadResult.error) : []),
+      ];
+      res.status(400).json({ error: 'Validation failed', details });
+      return;
+    }
+    try {
+      const game = await this.gameDataRepository.getGameDetail(gameId);
+      if (!game) {
+        res.status(404).json({ error: 'Game not found' });
+        return;
+      }
+      if (game.state === 'active') {
+        res.status(409).json({ error: 'Pause the game to change how its rounds open.' });
+        return;
+      }
+      if (game.kind === 'leitner-solo' && payloadResult.data.autoAdvance !== undefined) {
+        res.status(400).json({ error: 'Leitner games always open their rounds by themselves.' });
+        return;
+      }
+      await this.gameDataRepository.updateRoundSettings(gameId, payloadResult.data);
+      const updated = await this.gameDataRepository.getGameDetail(gameId);
+      res.status(200).json({ ok: true, autoAdvance: updated?.autoAdvance, revealSeconds: updated?.revealSeconds });
+    } catch (error) {
+      res.status(500).json({ error: 'Failed to update the game settings', message: String(error) });
+    }
+  }
+
   @Post('games/:gameId/state')
   @UseGuards(RefereeGuard)
   async setGameState(
@@ -540,9 +595,9 @@ export class GameFlowController {
 
     // Start Game → arm NFC: open the next closed question and notify controllers.
     // Without this, devices stay on green "active" and never poll for cards.
-    // Leitner games count down into their first round instead (continuous flow).
+    // Games whose rounds open by themselves count down into their first round instead (continuous flow).
     let openedQuestionId: string | null = null;
-    if (state === 'active' && !(gameDetail?.kind === 'leitner-solo' && this.roundFlow)) {
+    if (state === 'active' && !(gameDetail && advancesByItself(gameDetail) && this.roundFlow)) {
       openedQuestionId = await this.gameDataRepository.openNextQuestionForGame(gameId);
       if (openedQuestionId) {
         const questionEvent = {

@@ -1,6 +1,6 @@
 import type { GameDataRepository } from './persistence/game-data.repository';
 import type { BadgeStateService } from './badge-state.service';
-import type { RoundFlowService } from './games/round-flow.service';
+import { advancesByItself, type RoundFlowService } from './games/round-flow.service';
 
 export type CloseReason = 'referee' | 'all_pairs_answered' | 'player_removed';
 
@@ -9,7 +9,7 @@ export class QuestionCloser {
   constructor(
     private readonly gameDataRepository: GameDataRepository,
     private readonly badgeStateService: BadgeStateService,
-    /** Leitner games open their next round by themselves after the reveal. */
+    /** Games whose rounds open by themselves (`advancesByItself`) open the next one after the reveal. */
     private readonly roundFlow?: RoundFlowService,
   ) {}
 
@@ -41,9 +41,9 @@ export class QuestionCloser {
       ...(gameTitle ? { gameTitle } : {}),
       questionId,
       isFinalRound,
-      // Leitner continuous flow: the next round opens by itself (question.countdown
+      // Continuous flow: the next round opens by itself (question.countdown
       // follows), so controllers skip the ready / wait prompt.
-      ...(gameDetail?.kind === 'leitner-solo' && this.roundFlow ? { autoNext: true } : {}),
+      ...(gameDetail && advancesByItself(gameDetail) && this.roundFlow ? { autoNext: true } : {}),
       serverTime,
     };
 

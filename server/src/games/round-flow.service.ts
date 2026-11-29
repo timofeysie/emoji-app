@@ -1,11 +1,24 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { BadgeStateService, type RealtimeEvent } from '../badge-state.service';
-import { GameDataRepository, type GameDetail } from '../persistence/game-data.repository';
+import { GameDataRepository, roundSettingsOf, type GameDetail } from '../persistence/game-data.repository';
 
 /** Shown in the student view before the first round (and after Resume). */
 export const ROUND_START_COUNTDOWN_MS = 5_000;
-/** The student view's answer reveal (`REVEAL_MS` in GamePlayView): the next round opens when it ends. */
+/** The default answer reveal; a game's `revealSeconds` sets its own (Improvement 3, R9). */
 export const ROUND_REVEAL_MS = 5_000;
+
+/**
+ * Whether a game's rounds open by themselves: every Leitner game, and a
+ * class game with `autoAdvance` (docs/hashbrown/creating-games-with-hashbrown-improvements.md, R2).
+ */
+export function advancesByItself(game: { kind?: string | null; autoAdvance?: boolean | null }): boolean {
+  return roundSettingsOf(game).autoAdvance;
+}
+
+/** The game's answer reveal: the wait before its next round opens, or before it ends. */
+export function revealMsOf(game: { revealSeconds?: number | null }): number {
+  return roundSettingsOf(game).revealSeconds * 1000;
+}
 
 function log(gameId: string, message: string): void {
   console.log(`[GAME] server | round_flow | gameId=${gameId} ${message}`);
@@ -29,10 +42,10 @@ export type RoundAutoEnd = (gameId: string) => Promise<void>;
  * open by themselves, after a countdown when the game starts or resumes,
  * and after the answer reveal when a round closes. After the final round's
  * reveal the game ends by itself. Countdowns go to the dashboard and the
- * game's stations (the badge pulses each second). Today only solo Leitner
- * games use it; class games keep the referee opening each round until
- * their `autoAdvance` setting arrives
- * (docs/hashbrown/creating-games-with-hashbrown-improvements.md → Improvement 3).
+ * game's stations (the badge pulses each second). Every Leitner game runs
+ * this way, and a class game whose referee turned `autoAdvance` on
+ * (docs/hashbrown/creating-games-with-hashbrown-improvements.md → Improvement 3);
+ * other class games keep the referee opening each round.
  *
  * Timers live in memory: a server restart drops them, and the referee can
  * still open the next round by hand.
@@ -58,8 +71,13 @@ export class RoundFlowService implements OnModuleDestroy {
   }
 
   /** After a game state change: count down into the first open round, or stop. */
-  onGameState(game: Pick<GameDetail, 'id' | 'kind' | 'questions'> | null, state: string): void {
-    if (!game || game.kind !== 'leitner-solo') return;
+  onGameState(game: Pick<GameDetail, 'id' | 'kind' | 'autoAdvance' | 'questions'> | null, state: string): void {
+    if (!game) return;
+    if (!advancesByItself(game)) {
+      // Switched off while paused: nothing may still be pending.
+      this.cancel(game.id);
+      return;
+    }
     if (state !== 'active') {
       if (this.scheduled.has(game.id)) log(game.id, `countdown cancelled: game ${state}`);
       this.cancel(game.id);
@@ -73,8 +91,11 @@ export class RoundFlowService implements OnModuleDestroy {
   }
 
   /** After a round closed (any reason): the next one opens, or the game ends, when the reveal ends. */
-  onQuestionClosed(game: Pick<GameDetail, 'id' | 'kind' | 'state'> | null, isFinalRound: boolean): void {
-    if (!game || game.kind !== 'leitner-solo') return;
+  onQuestionClosed(
+    game: Pick<GameDetail, 'id' | 'kind' | 'state' | 'autoAdvance' | 'revealSeconds'> | null,
+    isFinalRound: boolean,
+  ): void {
+    if (!game || !advancesByItself(game)) return;
     if (game.state !== 'active') {
       log(game.id, `no next round: game ${game.state}`);
       return;
@@ -84,10 +105,10 @@ export class RoundFlowService implements OnModuleDestroy {
         log(game.id, 'no next round: that was the final round');
         return;
       }
-      this.schedule(game.id, 'end', ROUND_REVEAL_MS);
+      this.schedule(game.id, 'end', revealMsOf(game));
       return;
     }
-    this.schedule(game.id, 'next', ROUND_REVEAL_MS);
+    this.schedule(game.id, 'next', revealMsOf(game));
   }
 
   /** The pending countdown, for the play view after a reload. */
@@ -148,7 +169,7 @@ export class RoundFlowService implements OnModuleDestroy {
   private async end(gameId: string): Promise<void> {
     try {
       const game = await this.gameDataRepository.getGameDetail(gameId);
-      if (!game || game.kind !== 'leitner-solo' || game.state !== 'active') {
+      if (!game || !advancesByItself(game) || game.state !== 'active') {
         log(gameId, `reveal ended, not ended automatically: game ${game ? game.state : 'gone'}`);
         return;
       }
@@ -163,7 +184,7 @@ export class RoundFlowService implements OnModuleDestroy {
   private async openNext(gameId: string): Promise<void> {
     try {
       const game = await this.gameDataRepository.getGameDetail(gameId);
-      if (!game || game.kind !== 'leitner-solo' || game.state !== 'active') {
+      if (!game || !advancesByItself(game) || game.state !== 'active') {
         log(gameId, `countdown ended, nothing opened: game ${game ? game.state : 'gone'}`);
         return;
       }

@@ -28,6 +28,7 @@ import {
   playerBindingReasonValues,
   questionModeValues,
   questionStateValues,
+  REVEAL_SECONDS,
   slotLabelValues,
 } from './domain-types';
 
@@ -120,6 +121,10 @@ const gameSchema = new Schema(
     /** Missing on games made before this field: read as `class`. */
     kind: { type: String, enum: gameKindValues, default: 'class', immutable: true },
     leitner: { type: leitnerPlanSchema, default: undefined, immutable: true },
+    /** Rounds open by themselves (Improvement 3, R1). Missing: off. Leitner games always do. */
+    autoAdvance: { type: Boolean },
+    /** The answer reveal before the next round opens by itself (R9). Missing: `REVEAL_SECONDS.default`. */
+    revealSeconds: { type: Number, min: REVEAL_SECONDS.min, max: REVEAL_SECONDS.max },
     /** Missing: made by hand. */
     origin: { type: gameOriginSchema, default: undefined, immutable: true },
     createdByUserId: { type: objectId, ref: 'User', required: true, immutable: true },
@@ -449,6 +454,9 @@ const contentDraftSchema = new Schema(
           mix: { type: String, required: true },
           questionCount: { type: Number, required: true },
           optionsPerQuestion: { type: Number, required: true },
+          /** Copied onto the game at Create game (Improvement 3, R4). */
+          autoAdvance: { type: Boolean, default: false },
+          revealSeconds: { type: Number, default: REVEAL_SECONDS.default },
         },
         { _id: false },
       ),

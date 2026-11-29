@@ -25,6 +25,12 @@ export const assignmentReasonValues = [
 export const playerBindingReasonValues = ['initial', 'swap', 'replacement'] as const;
 /** `class`: today's games. `leitner-solo`: one student's single-use Leitner game (docs/xAPI/leitner-method.md). */
 export const gameKindValues = ['class', 'leitner-solo'] as const;
+/**
+ * How long a round's answer reveal shows before the next round opens by
+ * itself, or the game ends (docs/hashbrown/creating-games-with-hashbrown-improvements.md,
+ * R9). At most 9: the badge shows the countdown as one digit.
+ */
+export const REVEAL_SECONDS = { min: 3, max: 9, default: 5 } as const;
 export const leitnerScopeValues = ['chapter', 'review'] as const;
 export const leitnerPickReasonValues = ['overdue', 'new', 'practice', 'review'] as const;
 export const questionModeValues = ['standard', 'cut-throat', 'mixed'] as const;
