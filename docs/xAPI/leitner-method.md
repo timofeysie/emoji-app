@@ -676,6 +676,12 @@ planned ──create──▶ lobby/ready/playing ──complete──▶ auto-e
 `games/round-flow.service.ts` (`RoundFlowService`, called `LeitnerFlowService` until 2026-11-29) keeps one in-memory timer per Leitner
 game:
 
+> Since 2026-11-29 the same flow also runs class games whose referee turned
+> on **Rounds open by themselves** (`Game.autoAdvance`), and each game has
+> its own reveal time (`Game.revealSeconds`, 3–9 s, default 5) for the
+> `next` and `end` waits below. Leitner games always run this way. See
+> [Improvement 3](../hashbrown/creating-games-with-hashbrown-improvements.md#improvement-3-rounds-that-open-by-themselves-for-every-game).
+
 | Event | What happens |
 | --- | --- |
 | Start Game, or Resume, with no round open | Countdown `start`, 5 s (`ROUND_START_COUNTDOWN_MS`), then the next unplayed round opens |

@@ -4,7 +4,7 @@ Follow-ups to [`creating-games-with-hashbrown.md`](creating-games-with-hashbrown
 (H0–H4 built). The decisions there (G1–G15) still apply. This doc only adds
 what each improvement needs.
 
-**Status:** planned 2026-11-23. I1a and I1b built 2026-11-28, see [I1a: what was built](#i1a-what-was-built) and [I1b: what was built](#i1b-what-was-built). Improvement 2 built 2026-11-29. Improvement 3 planned 2026-11-29 (revised the same day: off by default, reveal time setting). I3a and I3b built 2026-11-29, see [I3a: what was built](#i3a-what-was-built) and [I3b: what was built](#i3b-what-was-built).
+**Status:** planned 2026-11-23. I1a and I1b built 2026-11-28, see [I1a: what was built](#i1a-what-was-built) and [I1b: what was built](#i1b-what-was-built). Improvement 2 built 2026-11-29. Improvement 3 planned 2026-11-29 (revised the same day: off by default, reveal time setting). I3a, I3b and I3c built 2026-11-29, see [I3a](#i3a-what-was-built), [I3b](#i3b-what-was-built) and [I3c](#i3c-what-was-built).
 
 ---
 
@@ -469,7 +469,7 @@ question: *does this game advance by itself?*
 | --- | --- | --- |
 | I3a ✅ | **Rename** `LeitnerFlowService` to `RoundFlowService` (R3). No behaviour change: all tests pass unchanged apart from names. | — |
 | I3b ✅ | **Server:** `Game.autoAdvance` and `revealSeconds`, `advancesByItself` and `revealMsOf`, the six checks, the draft settings and Create game, Duplicate, `POST /api/games` and the settings endpoint, auto-end for class games, specs. | I3a |
-| I3c | **Client and docs:** the Draft Game checkbox and reveal time, the game page settings, the `proposeGame` options and prompt line, the Playwright spec, `leitner-method.md`, `multiplayer-mode.md`, `CLAUDE.md`. | I3b |
+| I3c ✅ | **Client and docs:** the Draft Game checkbox and reveal time, the game page settings, the `proposeGame` options and prompt line, the Playwright spec, `leitner-method.md`, `multiplayer-mode.md`, `CLAUDE.md`. | I3b |
 
 ### I3a: what was built
 
@@ -541,6 +541,54 @@ question: *does this game advance by itself?*
 One full test run during the work had a single failure that didn't show
 which test; the next five full runs all passed. Worth watching for a flaky
 test.
+
+### I3c: what was built
+
+- **`game-authoring/RoundSettingsFields.tsx`** (new): the *Rounds open by
+  themselves* checkbox and *Reveal answers for [3–9] seconds*, with the
+  hint. Used on both pages.
+- **Draft Game page:** under the options setting. `DraftSettings` gained
+  `autoAdvance` and `revealSeconds`, and a new draft starts off and 5 s.
+  They save with the other settings.
+- **Game page:** a *Rounds* card at the top of the referee sidebar
+  (`views/components/GameRoundSettings.tsx`). Each change saves at once
+  through `POST /api/games/:id/settings` and reloads the game; a refused
+  change goes back and shows the server's message. Disabled while the
+  game is active (*"Pause the game to change this."*). On a Leitner game
+  the checkbox is on and locked, and only the reveal time can change.
+- **Chat:** `proposeGame` takes `roundsOpenByThemselves` (true only when
+  the user asks) and `revealSeconds` (clamped to 3–9, 5 when missing). The
+  prompt says to set them only when asked, that more than 9 seconds isn't
+  possible, and that both can be changed on the Draft Game page.
+  `reviseGameDraft` doesn't change settings.
+- **Playwright:** `tests/class-flow.api.spec.ts` (new), with
+  `setRoundSettings` / `setRoundSettingsRaw` in `fixtures/api.ts`:
+  - a class game with the setting and a 3 s reveal counts down into
+    round 1, refuses a settings change while active, opens round 2 after
+    the reveal, and completes by itself after the last round (kept, not
+    deleted);
+  - a class game without the setting opens nothing by itself.
+  Both pass.
+- **Docs:** `docs/xAPI/leitner-method.md` → Continuous flow says class
+  games with the setting use the same flow, with their own reveal time.
+  `rainbow-connection/python/emoji-os/project/multiplayer-mode.md` no
+  longer calls `autoNext` and `question.countdown` Leitner-only. The Zero's
+  code comments still say "Leitner"; the code itself needed no change.
+
+**E2E suite, 2026-11-29: 61 passed, 12 failed.** The failures are all
+Leitner and YALLA tests (`leitner-flow`, `leitner-lifecycle`,
+`leitner-planning`, `leitner.ui`, `yalla-practice`), not the class-game
+ones. Most fail in the fixture's answer check (`expect(result.isCorrect)`
+in `fixtures/leitner.ts`): a guess on a planned correct option comes back
+wrong. Result folders with these test names were already in
+`playwright/test-results` before Improvement 3 started, and tests that
+never answer a round (plan preview, typed YALLA practice) fail too, so
+they look older than this work. Not investigated further. A likely lead:
+the Leitner setup attaches a card group to the game, and the fixture
+sends made-up card ids, which the server then reads by uid.
+
+Not checked yet: the two settings on screen, and a real game with paired
+badges and a 9 s reveal.
 
 ### Decided questions (2026-11-29)
 

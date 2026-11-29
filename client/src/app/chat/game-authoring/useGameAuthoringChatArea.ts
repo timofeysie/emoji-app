@@ -80,6 +80,13 @@ export function useGameAuthoringChatArea(userTexts: () => readonly string[]): Ch
         [...mixIds],
       ),
       optionsPerQuestion: s.number('Options per question: 4 unless the user asked for 5'),
+      roundsOpenByThemselves: s.boolean(
+        'true only if the user asked for a game that runs on its own (rounds open by themselves); false otherwise',
+      ),
+      revealSeconds: s.number(
+        `Seconds each answer shows before the next round opens, ${GAME_LIMITS.minRevealSeconds}–${GAME_LIMITS.maxRevealSeconds}: ` +
+          `${GAME_LIMITS.defaultRevealSeconds} unless the user asked`,
+      ),
       draft: gameDraftSchema,
     }),
     handler: async (input) => {
@@ -93,6 +100,12 @@ export function useGameAuthoringChatArea(userTexts: () => readonly string[]): Ch
         mix: input.mix,
         questionCount: clamp(content.questions.length || GAME_LIMITS.defaultQuestions, 1, GAME_LIMITS.maxQuestions),
         optionsPerQuestion: clamp(input.optionsPerQuestion, GAME_LIMITS.minOptions, GAME_LIMITS.maxOptions),
+        autoAdvance: input.roundsOpenByThemselves,
+        revealSeconds: clamp(
+          Math.round(input.revealSeconds) || GAME_LIMITS.defaultRevealSeconds,
+          GAME_LIMITS.minRevealSeconds,
+          GAME_LIMITS.maxRevealSeconds,
+        ),
       };
       try {
         const { draft } = await createDraft({
@@ -252,6 +265,12 @@ export function useGameAuthoringChatArea(userTexts: () => readonly string[]): Ch
       when the user gives their own counts, e.g. "12 questions: 8 vocabulary and
       4 grammar". Use ${GAME_LIMITS.defaultOptions} options per question unless the user asks
       for 5; then tell them the game needs a card group with an E card.
+      By default the referee opens each round. Set roundsOpenByThemselves
+      only when the user asks for a game that runs on its own ("rounds open
+      by themselves", "auto-advance"), and revealSeconds (${GAME_LIMITS.minRevealSeconds}–${GAME_LIMITS.maxRevealSeconds}) only when
+      they ask for a longer or shorter answer reveal; more than ${GAME_LIMITS.maxRevealSeconds} seconds
+      isn't possible, because the badge shows one digit. Both can also be
+      changed on the Draft Game page.
 
       The default recipe:
       ${gameRecipe()}

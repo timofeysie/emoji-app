@@ -10,6 +10,7 @@ import { cn } from '../shared/utils';
 import type { DraftProblem, DraftQuestion, DraftSettings, GameDraftContent, LanguagePair } from './drafts-api';
 import { GAME_LIMITS, SLOT_LABELS } from './game-limits';
 import { QUESTION_MIXES, questionFocusValues, scaleMix, type QuestionFocus } from './question-mixes';
+import { RoundSettingsFields } from './RoundSettingsFields';
 import { languageName, type GenerationRequest } from './useGameGeneration';
 
 const TARGET_LANGUAGES = ['ko', 'ja', 'zh', 'es', 'fr', 'de', 'en'];
@@ -201,6 +202,13 @@ function SourcePane({
           Needs a card group with an E card.
         </p>
       )}
+
+      <RoundSettingsFields
+        idPrefix="draft"
+        value={{ autoAdvance: settings.autoAdvance, revealSeconds: settings.revealSeconds }}
+        disabled={readOnly}
+        onChange={(round) => onSettingsChange({ ...settings, ...round })}
+      />
 
       {!readOnly && (
         <div className="flex flex-wrap items-center gap-2">

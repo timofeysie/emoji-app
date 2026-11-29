@@ -35,6 +35,10 @@ export type DraftSettings = {
   mix: QuestionMixId | 'custom';
   questionCount: number;
   optionsPerQuestion: number;
+  /** Rounds open by themselves in the game (Improvement 3). Off unless asked. */
+  autoAdvance: boolean;
+  /** The answer reveal before the next round opens, 3–9 s. */
+  revealSeconds: number;
 };
 
 export type DraftProblem = { path: string; message: string };

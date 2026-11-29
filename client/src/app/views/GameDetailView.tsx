@@ -4,6 +4,7 @@ import { LayoutGroup, motion } from 'motion/react';
 import { CheckCircle2, ChevronLeft, Circle, Copy, GraduationCap, Loader2, Plus } from 'lucide-react';
 import { Button } from '../shared/button';
 import { GameRefereePanel } from './components/GameRefereePanel';
+import { GameRoundSettings } from './components/GameRoundSettings';
 import { PlayerBindingsPanel } from './components/PlayerBindingsPanel';
 import {
   LeitnerGamePanel,
@@ -128,6 +129,10 @@ type GameDetail = {
   leitner?: LeitnerGameInfo | null;
   exportError?: string | null;
   exportAttemptedAt?: string | null;
+  /** Rounds open by themselves (Improvement 3): true for Leitner games. Absent on older servers. */
+  autoAdvance?: boolean;
+  /** The answer reveal before the next round opens, in seconds. */
+  revealSeconds?: number;
   /** Made from a draft (docs/hashbrown). A duplicate credits its game by title only. */
   origin?: {
     draftId: string;
@@ -1056,6 +1061,14 @@ export function GameDetailView() {
                 />
               </div>
             )}
+            <GameRoundSettings
+              gameId={game.id}
+              state={game.state}
+              isLeitner={isLeitner}
+              autoAdvance={game.autoAdvance}
+              revealSeconds={game.revealSeconds}
+              onSaved={() => void loadGame({ silent: true })}
+            />
             <GameRefereePanel
               game={game}
               onRefresh={() => {

@@ -66,7 +66,13 @@ export function GameDraftView() {
   const [view, setView] = useState<DraftView | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [content, setContent] = useState<GameDraftContent>(emptyContent);
-  const [settings, setSettings] = useState<DraftSettings>({ mix: 'vocabulary', questionCount: 10, optionsPerQuestion: 4 });
+  const [settings, setSettings] = useState<DraftSettings>({
+    mix: 'vocabulary',
+    questionCount: 10,
+    optionsPerQuestion: 4,
+    autoAdvance: false,
+    revealSeconds: GAME_LIMITS.defaultRevealSeconds,
+  });
   const [sourceText, setSourceText] = useState('');
   const [language, setLanguage] = useState<LanguagePair>({ target: 'ko', native: 'en' });
   const [saveState, setSaveState] = useState<SaveState>('saved');

@@ -31,6 +31,8 @@ export type GameDetail = {
   id: string;
   title: string;
   state: GameState;
+  autoAdvance?: boolean;
+  revealSeconds?: number;
   questions: Array<{ id: string; sequence: number; state: string; text: string }>;
 };
 
@@ -123,6 +125,15 @@ export class Api {
         201,
       );
     }
+  }
+
+  /** Rounds that open by themselves, and the answer reveal (Improvement 3). Returns the response, for refusals. */
+  async setRoundSettingsRaw(gameId: string, settings: { autoAdvance?: boolean; revealSeconds?: number }): Promise<APIResponse> {
+    return this.request.post(`/api/games/${gameId}/settings`, { data: settings });
+  }
+
+  async setRoundSettings(gameId: string, settings: { autoAdvance?: boolean; revealSeconds?: number }): Promise<void> {
+    await ok(await this.setRoundSettingsRaw(gameId, settings));
   }
 
   async setGameState(gameId: string, state: GameState): Promise<void> {
