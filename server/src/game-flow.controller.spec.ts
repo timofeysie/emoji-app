@@ -4,7 +4,7 @@ import { GameDataRepository } from './persistence/game-data.repository';
 import { BadgeStateService } from './badge-state.service';
 import { NfcCardService } from './nfc-card.service';
 import { GameExportService } from './xapi/game-export.service';
-import type { LeitnerFlowService } from './learning/leitner-flow.service';
+import type { RoundFlowService } from './games/round-flow.service';
 import type { RefereeRequest } from './referee.guard';
 
 // The real guard loads `auth.ts` (ESM-only `jose`); handlers are called directly here.
@@ -1019,13 +1019,13 @@ describe('GameFlowController', () => {
     });
 
     it('counts a Leitner game down into its first round instead of opening it at once', async () => {
-      const leitnerFlow = { onGameState: jest.fn(), countdown: jest.fn(), setAutoEnd: jest.fn() };
+      const roundFlow = { onGameState: jest.fn(), countdown: jest.fn(), setAutoEnd: jest.fn() };
       const flowController = new GameFlowController(
         repository,
         badgeStateService as unknown as BadgeStateService,
         nfcCardService,
         gameExportService as unknown as GameExportService,
-        leitnerFlow as unknown as LeitnerFlowService,
+        roundFlow as unknown as RoundFlowService,
       );
       const leitnerGame = {
         id: '507f1f77bcf86cd799439011',
@@ -1050,7 +1050,7 @@ describe('GameFlowController', () => {
       await flowController.setGameState('507f1f77bcf86cd799439011', { state: 'active' }, res as unknown as Response);
 
       expect(repository.openNextQuestionForGame).not.toHaveBeenCalled();
-      expect(leitnerFlow.onGameState).toHaveBeenCalledWith(leitnerGame, 'active');
+      expect(roundFlow.onGameState).toHaveBeenCalledWith(leitnerGame, 'active');
       expect(res.status).toHaveBeenCalledWith(200);
     });
 
@@ -1184,22 +1184,22 @@ describe('GameFlowController', () => {
       });
 
       it('ends and exports the game when the Leitner flow ends it after the final round', async () => {
-        const leitnerFlow = { onGameState: jest.fn(), countdown: jest.fn(), setAutoEnd: jest.fn() };
+        const roundFlow = { onGameState: jest.fn(), countdown: jest.fn(), setAutoEnd: jest.fn() };
         new GameFlowController(
           repository,
           badgeStateService as unknown as BadgeStateService,
           nfcCardService,
           gameExportService as unknown as GameExportService,
-          leitnerFlow as unknown as LeitnerFlowService,
+          roundFlow as unknown as RoundFlowService,
         );
-        const autoEnd = leitnerFlow.setAutoEnd.mock.calls[0][0] as (gameId: string) => Promise<void>;
+        const autoEnd = roundFlow.setAutoEnd.mock.calls[0][0] as (gameId: string) => Promise<void>;
         repository.getGameDetail.mockResolvedValue(leitnerDetail);
         gameExportService.exportGame.mockResolvedValue({ ok: true, statementsSent: 3, deleted: true, summary: null });
 
         await autoEnd('507f1f77bcf86cd799439011');
 
         expect(repository.setGameState).toHaveBeenCalledWith({ gameId: '507f1f77bcf86cd799439011', state: 'completed' });
-        expect(leitnerFlow.onGameState).toHaveBeenCalledWith(leitnerDetail, 'completed');
+        expect(roundFlow.onGameState).toHaveBeenCalledWith(leitnerDetail, 'completed');
         expect(gameExportService.exportGame).toHaveBeenCalledWith('507f1f77bcf86cd799439011');
       });
 

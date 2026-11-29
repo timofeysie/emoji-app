@@ -6,7 +6,7 @@ import { learningTagSchema } from './learning/learning-object';
 import { BadgeStateService } from './badge-state.service';
 import { NfcCardService, shortCardLabel } from './nfc-card.service';
 import { QuestionCloser } from './question-closer';
-import { LeitnerFlowService } from './learning/leitner-flow.service';
+import { RoundFlowService } from './games/round-flow.service';
 import { broadcastBindingsChanged, reportRosterChange } from './station-roster-sync';
 import { GameExportService, type GameExportOutcome } from './xapi/game-export.service';
 import { RefereeGuard, refereeUserIdOf, type RefereeRequest } from './referee.guard';
@@ -130,11 +130,11 @@ export class GameFlowController {
     private readonly badgeStateService: BadgeStateService,
     private readonly nfcCardService: NfcCardService,
     private readonly gameExportService: GameExportService,
-    private readonly leitnerFlow?: LeitnerFlowService,
+    private readonly roundFlow?: RoundFlowService,
   ) {
-    this.questionCloser = new QuestionCloser(gameDataRepository, badgeStateService, leitnerFlow);
+    this.questionCloser = new QuestionCloser(gameDataRepository, badgeStateService, roundFlow);
     // A Leitner game ends by itself after its final round, like End Game.
-    leitnerFlow?.setAutoEnd(async (gameId) => {
+    roundFlow?.setAutoEnd(async (gameId) => {
       await this.applyGameState(gameId, 'completed');
     });
   }
@@ -246,7 +246,7 @@ export class GameFlowController {
         ).length,
         nextRoundSequence: openQuestion ? null : (nextQuestion?.sequence ?? null),
         // Leitner games: the next round opens by itself (start countdown or after the reveal).
-        countdown: openQuestion ? null : (this.leitnerFlow?.countdown(gameId) ?? null),
+        countdown: openQuestion ? null : (this.roundFlow?.countdown(gameId) ?? null),
         currentQuestion: openQuestion
           ? {
               id: openQuestion.id,
@@ -542,7 +542,7 @@ export class GameFlowController {
     // Without this, devices stay on green "active" and never poll for cards.
     // Leitner games count down into their first round instead (continuous flow).
     let openedQuestionId: string | null = null;
-    if (state === 'active' && !(gameDetail?.kind === 'leitner-solo' && this.leitnerFlow)) {
+    if (state === 'active' && !(gameDetail?.kind === 'leitner-solo' && this.roundFlow)) {
       openedQuestionId = await this.gameDataRepository.openNextQuestionForGame(gameId);
       if (openedQuestionId) {
         const questionEvent = {
@@ -564,7 +564,7 @@ export class GameFlowController {
       }
     }
 
-    this.leitnerFlow?.onGameState(gameDetail, state);
+    this.roundFlow?.onGameState(gameDetail, state);
 
     // Leitner games export themselves on completion and are deleted when
     // the LRS has everything (docs/xAPI/leitner-method.md → lifecycle).
@@ -766,7 +766,7 @@ export class GameFlowController {
         return;
       }
       // The referee opened a round by hand: drop any pending Leitner countdown.
-      this.leitnerFlow?.cancel(gameId);
+      this.roundFlow?.cancel(gameId);
 
       await this.gameDataRepository.setQuestionState({
         gameId,

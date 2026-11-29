@@ -1,6 +1,7 @@
 import { HashbrownProvider } from '@hashbrownai/react';
 import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
 import { authFetchMiddleware } from '../auth/authFetchMiddleware';
+import { randomId } from '../shared/random-id';
 
 /** Header the server keys context readings by (server/src/chat/chat-session.ts). */
 const CHAT_SESSION_HEADER = 'X-Chat-Session';
@@ -14,7 +15,7 @@ const ChatSessionContext = createContext<string | null>(null);
  * don't change the chat's reading. A new mount is a new session.
  */
 export function ChatSessionProvider({ url, children }: { url: string; children: ReactNode }) {
-  const [sessionId] = useState(() => crypto.randomUUID());
+  const [sessionId] = useState(() => randomId());
   const middleware = useMemo(
     () => [
       authFetchMiddleware,

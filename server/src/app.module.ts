@@ -25,7 +25,7 @@ import { XapiExportController } from './xapi/xapi-export.controller';
 import { GameExportService } from './xapi/game-export.service';
 import { LeitnerGamesController } from './learning/leitner-games.controller';
 import { LearningProgressController } from './learning/progress.controller';
-import { LeitnerFlowService } from './learning/leitner-flow.service';
+import { RoundFlowService } from './games/round-flow.service';
 import { LeitnerSetupService } from './learning/leitner-setup.service';
 import { YallaContentController } from './yalla/yalla-content.controller';
 import { YallaProgressController } from './yalla/yalla-progress.controller';
@@ -72,7 +72,7 @@ import { UserRepository } from './persistence/user.repository';
     NfcCardService,
     StationRosterSync,
     GameExportService,
-    LeitnerFlowService,
+    RoundFlowService,
     LeitnerSetupService,
     UserRepository,
     LearnerService,

@@ -5,7 +5,7 @@ import { z, ZodError } from 'zod';
 import { GameDataRepository } from './persistence/game-data.repository';
 import { BadgeStateService } from './badge-state.service';
 import { QuestionCloser } from './question-closer';
-import { LeitnerFlowService } from './learning/leitner-flow.service';
+import { RoundFlowService } from './games/round-flow.service';
 import { PlayerRepository } from './persistence/player.repository';
 import { broadcastBindingsChanged } from './station-roster-sync';
 
@@ -50,10 +50,10 @@ export class PairBindingsController {
   constructor(
     private readonly gameDataRepository: GameDataRepository,
     private readonly badgeStateService: BadgeStateService,
-    leitnerFlow?: LeitnerFlowService,
+    roundFlow?: RoundFlowService,
     private readonly playerRepository?: PlayerRepository,
   ) {
-    this.questionCloser = new QuestionCloser(gameDataRepository, badgeStateService, leitnerFlow);
+    this.questionCloser = new QuestionCloser(gameDataRepository, badgeStateService, roundFlow);
   }
 
   @Post('games/:gameId/pairs')

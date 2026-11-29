@@ -673,13 +673,13 @@ planned ──create──▶ lobby/ready/playing ──complete──▶ auto-e
 
 ### Continuous flow (L21)
 
-`learning/leitner-flow.service.ts` keeps one in-memory timer per Leitner
+`games/round-flow.service.ts` (`RoundFlowService`, called `LeitnerFlowService` until 2026-11-29) keeps one in-memory timer per Leitner
 game:
 
 | Event | What happens |
 | --- | --- |
-| Start Game, or Resume, with no round open | Countdown `start`, 5 s (`LEITNER_START_COUNTDOWN_MS`), then the next unplayed round opens |
-| A round closes (last answer, referee Close, player removed), not the final round | Countdown `next`, 5 s (`LEITNER_REVEAL_MS`, the student view's reveal), then the next round opens |
+| Start Game, or Resume, with no round open | Countdown `start`, 5 s (`ROUND_START_COUNTDOWN_MS`), then the next unplayed round opens |
+| A round closes (last answer, referee Close, player removed), not the final round | Countdown `next`, 5 s (`ROUND_REVEAL_MS`, the student view's reveal), then the next round opens |
 | The final round closes | After the 5 s reveal the game **ends by itself**, exactly like End Game (badges get `game.ended`, then the auto-export) |
 | Pause, End Game, Cancel | Timer cancelled |
 | Timer fires but the game isn't `active`, or a round is already open | Nothing |
@@ -701,7 +701,7 @@ game:
 - "Next unplayed round" is the lowest-sequence `draft` round, or a
   `closed` one with no `closedAt` (`openNextUnplayedQuestion`).
 - After the final round's reveal the game ends by itself
-  (`LeitnerFlowService.setAutoEnd`, registered by `GameFlowController`, runs
+  (`RoundFlowService.setAutoEnd`, registered by `GameFlowController`, runs
   the same transition as End Game). The referee can still end it early.
   `game.deleted` carries the export result (`leitnerExport`), so the
   referee view shows the summary for a game that ended itself.
@@ -1018,7 +1018,7 @@ aspects default to `scored`.
 
 ### Step 5: Continuous flow (L21)
 
-- [x] `LeitnerFlowService` with specs (start countdown, next after the
+- [x] `LeitnerFlowService` (now `RoundFlowService`) with specs (start countdown, next after the
       reveal, none after the final round, class games untouched,
       pause/end/cancel stop it, no countdown over an open round, no open
       if the game left `active`). `QuestionCloser` calls it on every close;

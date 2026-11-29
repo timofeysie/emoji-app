@@ -1,6 +1,6 @@
 import type { BadgeStateService } from '../badge-state.service';
 import type { GameDataRepository, GameDetail } from '../persistence/game-data.repository';
-import { LEITNER_REVEAL_MS, LEITNER_START_COUNTDOWN_MS, LeitnerFlowService } from './leitner-flow.service';
+import { ROUND_REVEAL_MS, ROUND_START_COUNTDOWN_MS, RoundFlowService } from './round-flow.service';
 
 const GAME_ID = '6650f00000000000000000f0';
 
@@ -23,14 +23,14 @@ function detail(overrides: Partial<GameDetail> = {}): GameDetail {
   };
 }
 
-describe('LeitnerFlowService', () => {
+describe('RoundFlowService', () => {
   const repository = {
     getGameDetail: jest.fn(),
     openNextUnplayedQuestion: jest.fn(),
     getStationNamesByGameId: jest.fn(),
   };
   const badges = { broadcastDashboard: jest.fn(), sendToPairNames: jest.fn() };
-  let flow: LeitnerFlowService;
+  let flow: RoundFlowService;
 
   beforeEach(() => {
     jest.useFakeTimers();
@@ -39,7 +39,7 @@ describe('LeitnerFlowService', () => {
     repository.getGameDetail.mockResolvedValue(detail());
     repository.openNextUnplayedQuestion.mockResolvedValue('q1');
     repository.getStationNamesByGameId.mockResolvedValue(['green']);
-    flow = new LeitnerFlowService(
+    flow = new RoundFlowService(
       repository as unknown as GameDataRepository,
       badges as unknown as BadgeStateService,
     );
@@ -57,12 +57,12 @@ describe('LeitnerFlowService', () => {
     flow.onGameState(detail(), 'active');
 
     expect(events('question.countdown')).toEqual([
-      expect.objectContaining({ gameId: GAME_ID, reason: 'start', opensInMs: LEITNER_START_COUNTDOWN_MS }),
+      expect.objectContaining({ gameId: GAME_ID, reason: 'start', opensInMs: ROUND_START_COUNTDOWN_MS }),
     ]);
     expect(flow.countdown(GAME_ID, Date.now() + 2_000)).toMatchObject({ reason: 'start', opensInMs: 3_000 });
     expect(repository.openNextUnplayedQuestion).not.toHaveBeenCalled();
 
-    await jest.advanceTimersByTimeAsync(LEITNER_START_COUNTDOWN_MS);
+    await jest.advanceTimersByTimeAsync(ROUND_START_COUNTDOWN_MS);
 
     expect(repository.openNextUnplayedQuestion).toHaveBeenCalledWith(GAME_ID);
     expect(events('question.opened')).toEqual([expect.objectContaining({ gameId: GAME_ID, questionId: 'q1' })]);
@@ -72,8 +72,8 @@ describe('LeitnerFlowService', () => {
 
   it('opens the next round when the reveal ends, but not after the final round', async () => {
     flow.onQuestionClosed(detail(), false);
-    expect(flow.countdown(GAME_ID)).toMatchObject({ reason: 'next', opensInMs: LEITNER_REVEAL_MS });
-    await jest.advanceTimersByTimeAsync(LEITNER_REVEAL_MS - 1);
+    expect(flow.countdown(GAME_ID)).toMatchObject({ reason: 'next', opensInMs: ROUND_REVEAL_MS });
+    await jest.advanceTimersByTimeAsync(ROUND_REVEAL_MS - 1);
     expect(repository.openNextUnplayedQuestion).not.toHaveBeenCalled();
     await jest.advanceTimersByTimeAsync(1);
     expect(repository.openNextUnplayedQuestion).toHaveBeenCalledTimes(1);
@@ -81,7 +81,7 @@ describe('LeitnerFlowService', () => {
     // No auto-end registered: the final round leaves the game to the referee.
     flow.onQuestionClosed(detail(), true);
     expect(flow.countdown(GAME_ID)).toBeNull();
-    await jest.advanceTimersByTimeAsync(LEITNER_REVEAL_MS);
+    await jest.advanceTimersByTimeAsync(ROUND_REVEAL_MS);
     expect(repository.openNextUnplayedQuestion).toHaveBeenCalledTimes(1);
   });
 
@@ -91,7 +91,7 @@ describe('LeitnerFlowService', () => {
 
     expect(badges.sendToPairNames).toHaveBeenCalledWith(
       ['green'],
-      expect.objectContaining({ type: 'question.countdown', gameId: GAME_ID, reason: 'next', opensInMs: LEITNER_REVEAL_MS }),
+      expect.objectContaining({ type: 'question.countdown', gameId: GAME_ID, reason: 'next', opensInMs: ROUND_REVEAL_MS }),
     );
   });
 
@@ -103,7 +103,7 @@ describe('LeitnerFlowService', () => {
     // Not a round countdown: nothing for the play view or the badge to count.
     expect(flow.countdown(GAME_ID)).toBeNull();
     expect(events('question.countdown')).toEqual([]);
-    await jest.advanceTimersByTimeAsync(LEITNER_REVEAL_MS - 1);
+    await jest.advanceTimersByTimeAsync(ROUND_REVEAL_MS - 1);
     expect(autoEnd).not.toHaveBeenCalled();
     await jest.advanceTimersByTimeAsync(1);
 
@@ -117,13 +117,13 @@ describe('LeitnerFlowService', () => {
 
     flow.onQuestionClosed(detail(), true);
     flow.onGameState(detail(), 'paused');
-    await jest.advanceTimersByTimeAsync(LEITNER_REVEAL_MS);
+    await jest.advanceTimersByTimeAsync(ROUND_REVEAL_MS);
     expect(autoEnd).not.toHaveBeenCalled();
 
     // The timer fired, but the game had already left active.
     flow.onQuestionClosed(detail(), true);
     repository.getGameDetail.mockResolvedValue(detail({ state: 'completed' }));
-    await jest.advanceTimersByTimeAsync(LEITNER_REVEAL_MS);
+    await jest.advanceTimersByTimeAsync(ROUND_REVEAL_MS);
     expect(autoEnd).not.toHaveBeenCalled();
   });
 
@@ -140,7 +140,7 @@ describe('LeitnerFlowService', () => {
       flow.onGameState(detail(), state);
       expect(flow.countdown(GAME_ID)).toBeNull();
     }
-    await jest.advanceTimersByTimeAsync(LEITNER_START_COUNTDOWN_MS);
+    await jest.advanceTimersByTimeAsync(ROUND_START_COUNTDOWN_MS);
     expect(repository.openNextUnplayedQuestion).not.toHaveBeenCalled();
 
     const open = { id: 'q1', state: 'open' } as GameDetail['questions'][number];
@@ -151,7 +151,7 @@ describe('LeitnerFlowService', () => {
   it('does not open a round if the game left active before the timer fired', async () => {
     flow.onQuestionClosed(detail(), false);
     repository.getGameDetail.mockResolvedValue(detail({ state: 'paused' }));
-    await jest.advanceTimersByTimeAsync(LEITNER_REVEAL_MS);
+    await jest.advanceTimersByTimeAsync(ROUND_REVEAL_MS);
     expect(repository.openNextUnplayedQuestion).not.toHaveBeenCalled();
   });
 });

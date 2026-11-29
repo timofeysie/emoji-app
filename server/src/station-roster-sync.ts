@@ -5,7 +5,7 @@ import {
   type StationRosterChange,
 } from './persistence/game-data.repository';
 import { QuestionCloser } from './question-closer';
-import { LeitnerFlowService } from './learning/leitner-flow.service';
+import { RoundFlowService } from './games/round-flow.service';
 
 /** Tell dashboards a game's bindings changed so they refetch it. */
 export function broadcastBindingsChanged(
@@ -52,9 +52,9 @@ export class StationRosterSync implements OnModuleInit {
   constructor(
     private readonly badgeStateService: BadgeStateService,
     private readonly gameDataRepository: GameDataRepository,
-    leitnerFlow?: LeitnerFlowService,
+    roundFlow?: RoundFlowService,
   ) {
-    this.questionCloser = new QuestionCloser(gameDataRepository, badgeStateService, leitnerFlow);
+    this.questionCloser = new QuestionCloser(gameDataRepository, badgeStateService, roundFlow);
   }
 
   onModuleInit(): void {

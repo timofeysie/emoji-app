@@ -620,7 +620,7 @@ export class GameDataRepository {
   /**
    * Open the lowest-sequence round not yet played in this run (`draft`, or
    * `closed` with no `closedAt` after a replay reset), if none is open. The
-   * Leitner flow's auto-advance (learning/leitner-flow.service.ts).
+   * round flow's auto-advance (games/round-flow.service.ts).
    */
   async openNextUnplayedQuestion(gameId: string): Promise<string | null> {
     const { Question } = this.mongoService.getModels();

@@ -4,7 +4,7 @@ Follow-ups to [`creating-games-with-hashbrown.md`](creating-games-with-hashbrown
 (H0–H4 built). The decisions there (G1–G15) still apply. This doc only adds
 what each improvement needs.
 
-**Status:** planned 2026-11-23. I1a and I1b built 2026-11-28, see [I1a: what was built](#i1a-what-was-built) and [I1b: what was built](#i1b-what-was-built). Improvement 2 built 2026-11-29.
+**Status:** planned 2026-11-23. I1a and I1b built 2026-11-28, see [I1a: what was built](#i1a-what-was-built) and [I1b: what was built](#i1b-what-was-built). Improvement 2 built 2026-11-29. Improvement 3 planned 2026-11-29 (revised the same day: off by default, reveal time setting). I3a built 2026-11-29, see [I3a: what was built](#i3a-what-was-built).
 
 ---
 
@@ -309,3 +309,200 @@ Not checked yet: by hand with a real model. Things to check:
 - the page opens while the model is still revising;
 - the reply is short and ends with the link;
 - the model doesn't try to show the old cards.
+
+---
+
+## Improvement 3: rounds that open by themselves, for every game
+
+### What we want
+
+A game made in the chat or on the Draft Game page and played with paired
+badges should run on its own: after each round's answer reveal, the next
+round opens by itself, and the game ends by itself after the last one.
+Today only Leitner games do that.
+
+- A **per-game setting, "Rounds open by themselves"**, **off by default**
+  for every class game: games made from a draft, by hand, and older games.
+  The referee turns it on in the draft or on the game page.
+- A **per-game reveal time**: how long the answer reveal shows before the
+  next round opens (or the game ends). **Default 5 seconds**, as today.
+
+### Where we are today
+
+The **continuous flow** (L21, L22 in
+[`../xAPI/leitner-method.md`](../xAPI/leitner-method.md#continuous-flow-l21))
+already does all of this, but only for `kind: 'leitner-solo'`:
+
+| Piece | Today |
+| --- | --- |
+| Timers | `LeitnerFlowService` (`server/src/learning/leitner-flow.service.ts`) keeps one in-memory timer per game. It counts down 5 s into the first round at Start Game or Resume (`start`), 5 s into the next round after a reveal (`next`), and ends the game 5 s after the final round's reveal (`end`, the same transition as End Game). Pause, End Game and Cancel cancel it. |
+| Kind checks | Six places check for `'leitner-solo'`: `onGameState`, `onQuestionClosed`, `openNext` and `end` in the flow service; `question-closer.ts:46` (sends `autoNext: true` with `question.closed`); and `game-flow.controller.ts:545` (Start Game opens round 1 straight away unless the game is Leitner). |
+| Next round | `openNextUnplayedQuestion` (the lowest `draft` round, or a `closed` one with no `closedAt`) works for class games too: Play Again clears `closedAt`. |
+| Rounds closing | A round closes when every bound pair has answered (`all_pairs_answered`), the referee closes it, or a player is removed. The same for both kinds. |
+| Student view | `GET /api/games/:id/play` returns `countdown` from the flow service for any game, and `GamePlayView` shows "The game is starting · 5 4 3 2 1" and "Next round in n…" from it. It doesn't check the kind. |
+| Badges | The Zero (`rainbow-connection/python/emoji-os/emoji-os-zero.py`) keys on `autoNext` and `question.countdown`, not on the kind: with `autoNext` it skips the ready/wait prompt, and it forwards the countdown as `GAME:countdown:<s>`. **No firmware change is needed.** Only `multiplayer-mode.md` says "Leitner games only". |
+| Settings | `Game` has no flow setting. A draft's `settings` are `mix`, `questionCount` and `optionsPerQuestion` (`draftSettingsSchema`). There is no endpoint to change a game after it's made, except its state. |
+
+So the work is mostly a setting, and replacing the kind checks with one
+question: *does this game advance by itself?*
+
+### Decisions
+
+| # | Decision | Why |
+| --- | --- | --- |
+| R1 | **`Game.autoAdvance: boolean`**, not immutable, **off by default**. Missing reads as off for class games. **Leitner games always advance**, whatever the field says: their UI shows the setting on and locked. | Older class games have no field, so they keep today's behaviour with no migration. Leitner's continuous flow is part of its design (L21) and its single-student games have no referee pacing them. |
+| R2 | **One function decides: `advancesByItself(game)`** = `game.kind === 'leitner-solo' \|\| game.autoAdvance === true`. Every one of the six kind checks calls it. | One place to change later (say, a third kind), and nothing can drift between the server's timer, the `autoNext` flag and Start Game. |
+| R3 | **Rename `LeitnerFlowService` to `RoundFlowService`** (`server/src/games/round-flow.service.ts`), and `LEITNER_START_COUNTDOWN_MS` / `LEITNER_REVEAL_MS` to `ROUND_START_COUNTDOWN_MS` / `ROUND_REVEAL_MS`. Same 5 s timings. | It no longer belongs to Leitner. A name that says Leitner would mislead the next person who reads a class game's log. Done as its own first step, with no behaviour change, so the diff stays readable. |
+| R4 | **The draft carries both settings: `settings.autoAdvance` (default `false`) and `settings.revealSeconds` (default 5).** Create game copies them onto the game. The Draft Game page shows a checkbox, *"Rounds open by themselves"*, and the reveal time next to it. Duplicate copies the source game's values into the new draft. | The referee can choose before the game exists, without a special case at Create game. A duplicate behaves like its original. |
+| R5 | **Games made by hand** (`POST /api/games`, `create:vocab-game`) **start off**, with a 5 s reveal. `POST /api/games` takes optional `autoAdvance` and `revealSeconds`. | Nothing changes for the existing ways of making a class game. |
+| R6 | **The referee can change both on the game page**, except while the game is `active`: in `draft`, `ready`, `lobby`, `paused`, `completed` and `cancelled`. They take effect at the next Start Game or Resume. New endpoint: `POST /api/games/:id/settings { autoAdvance?, revealSeconds? }` (referee only, `409` while active; `autoAdvance` is refused for Leitner games, `revealSeconds` isn't). | Changing them mid-round would need the timer to start, stop or stretch halfway through a reveal. Pause, change, Resume covers it. |
+| R7 | **A class game that advances by itself also ends by itself** after the final reveal, through the same End Game transition. Class games keep their manual export: auto-end only completes the game (scores, badges, `game.ended`). The Leitner-only auto-export and deletion don't change. | That's what "runs on its own" means for the last round. Class games were never exported automatically, and G4 keeps their statements as they are. |
+| R8 | **No round time limit** (decided 2026-11-29). A round still closes when every bound pair has answered, or when the referee closes it. A player who doesn't answer holds the game until the referee closes the round, as in a Leitner game today. | Accepted for now: the referee closes a stuck round by hand. |
+| R9 | **`Game.revealSeconds`: 3–9 s, default 5.** It sets the `next` and `end` waits (the answer reveal before the next round opens, or before the game ends). The `start` countdown stays 5 s. Missing reads as 5. Leitner games use it too, so the reveal is the same rule everywhere. | The user asked for a longer reveal as an option for a class. **9 s is the most the badge can show:** the Pico draws the countdown as one character (`_show_countdown_digit` in `emoji-os-pico.py`), so 10 or more would need a firmware change. |
+| R10 | **Timers stay in memory** (decided 2026-11-29). A server restart drops a pending countdown, and the referee opens the next round by hand. | Fine for the pilot. |
+
+### What the referee and the players see
+
+- **Draft Game page:** under the mix and options settings, a checkbox
+  *"Rounds open by themselves"* (off), and *"Reveal answers for [5]
+  seconds"* (3–9). The hint: *"After each answer reveal, the next round
+  opens by itself, and the game ends after the last round. Pause the game
+  to hold the class."*
+- **Game page (referee):** the same toggle and reveal time in the game's
+  header area, with the hint. Disabled while the game is active (*"Pause the game to change
+  this"*). On a Leitner game it shows on, locked (*"Leitner games always
+  run on their own"*).
+- **Start Game:** a class game with the setting on counts down 5 s into
+  round 1, exactly like a Leitner game, instead of opening it at once.
+- **Badges and student view:** the countdown with tone pulses and "Next
+  round in n…", no ready/wait prompt between rounds. Unchanged code, now
+  reached by class games too.
+- **After the last round:** the game ends by itself 5 s after the reveal.
+  The referee exports it as before.
+
+### Server changes
+
+1. **Rename (R3)**, no behaviour change: `RoundFlowService`, its spec, the
+   constants, the injection in `GameFlowController` and `QuestionCloser`
+   (the `leitnerFlow` fields become `roundFlow`), and the log tags.
+2. **The setting:**
+   - `models.ts`: `autoAdvance: { type: Boolean }` and
+     `revealSeconds: { type: Number, min: 3, max: 9 }` on `gameSchema`, no
+     defaults (missing means off and 5 s, R1 and R9).
+   - `domain-types.ts`: `advancesByItself(game)` (R2).
+   - `revealMsOf(game)` next to it: `(game.revealSeconds ?? 5) * 1000`.
+   - `GameDetail` and the games list summary get `autoAdvance`, the
+     **effective** value (true for Leitner games), and `revealSeconds` (5
+     when missing), so the client never repeats the rules.
+3. **Replace the six kind checks** with `advancesByItself`, and the
+   flow service's fixed `ROUND_REVEAL_MS` for `next` and `end` with
+   `revealMsOf(game)` (`onQuestionClosed` gets the game's `revealSeconds`). The flow
+   service's `onGameState` / `onQuestionClosed` callers already pass a
+   `GameDetail`. `openNext` and `end` re-read the game, so a setting
+   switched off while paused stops a timer that was already scheduled.
+4. **Drafts:** `draftSettingsSchema` gets `autoAdvance: z.boolean().default(false)`
+   and `revealSeconds: z.number().int().min(3).max(9).default(5)`, with the
+   limits in `GAME_DRAFT_LIMITS` and the client's `GAME_LIMITS` (the spec
+   that compares them covers it).
+   The accept path (`content-drafts.controller.ts`, around line 347)
+   passes both to `createGameWithQuestions`, which stores them. Duplicate
+   (`gameAsDraft` / the copy path) sets them from the source game.
+5. **`POST /api/games`:** optional `autoAdvance` and `revealSeconds`
+   (default off and 5, R5).
+6. **`POST /api/games/:id/settings`** (R6): referee only, zod-checked,
+   `409` while `active`, `400` for `autoAdvance` on a Leitner game.
+7. **Auto-end for class games (R7):** `setAutoEnd`'s callback already runs
+   the End Game transition. Check that nothing in it assumes a Leitner
+   plan (`autoExport` is already guarded by the kind).
+
+### Client changes
+
+- `game-authoring/drafts-api.ts`: `DraftSettings.autoAdvance` and
+  `revealSeconds`. The Draft Game page's settings get the checkbox and the
+  reveal time. `proposeGame` takes an optional `roundsOpenThemselves`
+  (default false) and `revealSeconds` (default 5), so *"make a game that
+  runs on its own with a 8 second reveal"* works from the chat. The prompt
+  says to set them only when the user asks.
+- `GameDetailView`: the toggle, the reveal time and the hint (R6), calling
+  the new endpoint. `GameDetail` gets `autoAdvance` and `revealSeconds`.
+- `GamePlayView`: no change expected. Check that the "Ready for round
+  n?" line is hidden for class games during a `next` countdown, as it is
+  for Leitner games (`autoNext` there is computed from the countdown, not
+  the kind).
+
+### Docs
+
+- `docs/xAPI/leitner-method.md` → Continuous flow: a note that the flow
+  now lives in `RoundFlowService` and also runs class games with
+  `autoAdvance`.
+- `rainbow-connection/python/emoji-os/project/multiplayer-mode.md`:
+  `autoNext` and `question.countdown` are no longer "Leitner only".
+- `CLAUDE.md`: one line on `advancesByItself` and the setting.
+
+### Tests
+
+- **`round-flow.service.spec.ts`:** the existing Leitner cases unchanged;
+  a class game with `autoAdvance: true` gets `start`, `next` and `end`; a
+  class game without the field, or with `false`, gets nothing; switching
+  it off while paused stops the pending timer at Resume; `revealSeconds: 8`
+  makes the `next` and `end` waits 8 s and the broadcast `opensInMs` 8000,
+  while `start` stays 5 s.
+- **`game-flow.controller.spec.ts`:** Start Game on a class game with the
+  setting counts down instead of opening round 1; without it, round 1
+  opens at once as today. The settings endpoint refuses an active game and
+  a Leitner game.
+- **`question-closer`:** `autoNext: true` for a class game with the
+  setting, absent without it.
+- **`content-drafts.controller.spec.ts`:** Create game stores
+  `autoAdvance: false` and a 5 s reveal by default, and the draft's values
+  when set; Duplicate copies them. The draft schema refuses a reveal of 2
+  or 10 seconds.
+- **Playwright:** a class-game version of `leitner-flow.api.spec.ts`
+  (start countdown, next countdown, auto-end), using the stub badges.
+- **By hand:** a chat-made game with two paired badges and the box
+  ticked, played through with a 9 s reveal (check the badge counts 9 to
+  1); then the same game with the box unticked.
+
+### Milestones
+
+| # | Milestone | Depends on |
+| --- | --- | --- |
+| I3a ✅ | **Rename** `LeitnerFlowService` to `RoundFlowService` (R3). No behaviour change: all tests pass unchanged apart from names. | — |
+| I3b | **Server:** `Game.autoAdvance` and `revealSeconds`, `advancesByItself` and `revealMsOf`, the six checks, the draft settings and Create game, Duplicate, `POST /api/games` and the settings endpoint, auto-end for class games, specs. | I3a |
+| I3c | **Client and docs:** the Draft Game checkbox and reveal time, the game page settings, the `proposeGame` options and prompt line, the Playwright spec, `leitner-method.md`, `multiplayer-mode.md`, `CLAUDE.md`. | I3b |
+
+### I3a: what was built
+
+- `server/src/learning/leitner-flow.service.ts` and its spec moved to
+  `server/src/games/round-flow.service.ts` and `round-flow.service.spec.ts`.
+- Renamed: `LeitnerFlowService` → `RoundFlowService`,
+  `LEITNER_START_COUNTDOWN_MS` / `LEITNER_REVEAL_MS` →
+  `ROUND_START_COUNTDOWN_MS` / `ROUND_REVEAL_MS`, `LeitnerCountdown`,
+  `LeitnerCountdownReason` and `LeitnerAutoEnd` → `RoundCountdown`,
+  `RoundCountdownReason` and `RoundAutoEnd`. The `leitnerFlow` fields
+  and parameters in `GameFlowController`, `QuestionCloser`,
+  `PairBindingsController` and `StationRosterSync` are now `roundFlow`.
+- Log lines: the tag `leitner_flow` is now `round_flow`, and
+  `leitner auto questionId=…` is `auto questionId=…`. Nothing parsed them.
+- No behaviour change: the six `'leitner-solo'` checks are still there
+  (I3b replaces them). All 544 server tests pass unchanged apart from
+  names.
+- `docs/xAPI/leitner-method.md` → Continuous flow names the new file,
+  class and constants.
+
+
+
+- **A round time limit:** not needed. A player who never answers holds
+  the class until the referee closes the round (R8).
+- **Server restarts:** the referee opens the next round by hand (R10).
+- **A longer reveal for a class:** a per-game reveal time, default 5 s
+  (R9).
+- **Default:** off for every class game, including games made from a
+  draft (R1, R4). This replaces the first version of this plan, which had
+  it on for games made from a draft.
+
+### Open questions
+
+- **Reveals over 9 seconds** need the badge to show two digits, or the
+  Zero to wait and send only the last 9 seconds as `GAME:countdown:9`.
+  Left until a referee asks for one.

@@ -1,6 +1,6 @@
 import type { GameDataRepository } from './persistence/game-data.repository';
 import type { BadgeStateService } from './badge-state.service';
-import type { LeitnerFlowService } from './learning/leitner-flow.service';
+import type { RoundFlowService } from './games/round-flow.service';
 
 export type CloseReason = 'referee' | 'all_pairs_answered' | 'player_removed';
 
@@ -10,7 +10,7 @@ export class QuestionCloser {
     private readonly gameDataRepository: GameDataRepository,
     private readonly badgeStateService: BadgeStateService,
     /** Leitner games open their next round by themselves after the reveal. */
-    private readonly leitnerFlow?: LeitnerFlowService,
+    private readonly roundFlow?: RoundFlowService,
   ) {}
 
   async closeAndNotify(gameId: string, questionId: string, reason: CloseReason): Promise<void> {
@@ -43,7 +43,7 @@ export class QuestionCloser {
       isFinalRound,
       // Leitner continuous flow: the next round opens by itself (question.countdown
       // follows), so controllers skip the ready / wait prompt.
-      ...(gameDetail?.kind === 'leitner-solo' && this.leitnerFlow ? { autoNext: true } : {}),
+      ...(gameDetail?.kind === 'leitner-solo' && this.roundFlow ? { autoNext: true } : {}),
       serverTime,
     };
 
@@ -72,7 +72,7 @@ export class QuestionCloser {
       this.badgeStateService.sendToPairNames(stationNames, resultEvent);
     }
 
-    this.leitnerFlow?.onQuestionClosed(gameDetail, isFinalRound);
+    this.roundFlow?.onQuestionClosed(gameDetail, isFinalRound);
   }
 
   /**

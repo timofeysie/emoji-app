@@ -1,6 +1,7 @@
 import { s } from '@hashbrownai/core';
 import { exposeComponent, useRuntimeFunction, useTool } from '@hashbrownai/react';
 import { Light } from '../../models/light.model';
+import { randomId } from '../../shared/random-id';
 import { useSmartHomeStore } from '../../store/emoji-app.store';
 import { AddSceneDialogTrigger } from '../../views/components/AddSceneDialogTrigger';
 import { LightChatComponent } from '../../views/components/LightChatComponent';
@@ -110,7 +111,7 @@ export function useSmartHomeChatArea(): ChatArea {
     handler: (input) => {
       const { name } = input;
       const light: Light = {
-        id: crypto.randomUUID(),
+        id: randomId(),
         name,
         brightness: 0,
       };

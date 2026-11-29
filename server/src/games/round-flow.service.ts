@@ -3,43 +3,45 @@ import { BadgeStateService, type RealtimeEvent } from '../badge-state.service';
 import { GameDataRepository, type GameDetail } from '../persistence/game-data.repository';
 
 /** Shown in the student view before the first round (and after Resume). */
-export const LEITNER_START_COUNTDOWN_MS = 5_000;
+export const ROUND_START_COUNTDOWN_MS = 5_000;
 /** The student view's answer reveal (`REVEAL_MS` in GamePlayView): the next round opens when it ends. */
-export const LEITNER_REVEAL_MS = 5_000;
+export const ROUND_REVEAL_MS = 5_000;
 
 function log(gameId: string, message: string): void {
-  console.log(`[GAME] server | leitner_flow | gameId=${gameId} ${message}`);
+  console.log(`[GAME] server | round_flow | gameId=${gameId} ${message}`);
 }
 
 /** `start`: the game is starting (or resuming). `next`: the previous round's reveal is running. */
-export type LeitnerCountdownReason = 'start' | 'next';
+export type RoundCountdownReason = 'start' | 'next';
 
-export type LeitnerCountdown = { reason: LeitnerCountdownReason; opensAt: string; opensInMs: number };
+export type RoundCountdown = { reason: RoundCountdownReason; opensAt: string; opensInMs: number };
 
 /** `end`: the final round's reveal is running; the game ends after it. */
-type ScheduledReason = LeitnerCountdownReason | 'end';
+type ScheduledReason = RoundCountdownReason | 'end';
 
 type Scheduled = { timer: ReturnType<typeof setTimeout>; reason: ScheduledReason; opensAt: number };
 
 /** Ends a game the way the referee's End Game does (scores, badges, export). */
-export type LeitnerAutoEnd = (gameId: string) => Promise<void>;
+export type RoundAutoEnd = (gameId: string) => Promise<void>;
 
 /**
- * Continuous flow for solo Leitner games (docs/xAPI/leitner-method.md →
- * Continuous flow): rounds open by themselves, after a countdown when the
- * game starts or resumes, and after the answer reveal when a round
- * closes. After the final round's reveal the game ends by itself.
- * Countdowns go to the dashboard and the game's stations (the badge pulses
- * each second). Class games keep the referee opening each round.
+ * Continuous flow (docs/xAPI/leitner-method.md → Continuous flow): rounds
+ * open by themselves, after a countdown when the game starts or resumes,
+ * and after the answer reveal when a round closes. After the final round's
+ * reveal the game ends by itself. Countdowns go to the dashboard and the
+ * game's stations (the badge pulses each second). Today only solo Leitner
+ * games use it; class games keep the referee opening each round until
+ * their `autoAdvance` setting arrives
+ * (docs/hashbrown/creating-games-with-hashbrown-improvements.md → Improvement 3).
  *
  * Timers live in memory: a server restart drops them, and the referee can
  * still open the next round by hand.
  */
 @Injectable()
-export class LeitnerFlowService implements OnModuleDestroy {
-  private readonly logger = new Logger(LeitnerFlowService.name);
+export class RoundFlowService implements OnModuleDestroy {
+  private readonly logger = new Logger(RoundFlowService.name);
   private readonly scheduled = new Map<string, Scheduled>();
-  private autoEnd: LeitnerAutoEnd | null = null;
+  private autoEnd: RoundAutoEnd | null = null;
 
   constructor(
     private readonly gameDataRepository: GameDataRepository,
@@ -47,7 +49,7 @@ export class LeitnerFlowService implements OnModuleDestroy {
   ) {}
 
   /** Set by GameFlowController, which owns the End Game transition. */
-  setAutoEnd(autoEnd: LeitnerAutoEnd): void {
+  setAutoEnd(autoEnd: RoundAutoEnd): void {
     this.autoEnd = autoEnd;
   }
 
@@ -67,7 +69,7 @@ export class LeitnerFlowService implements OnModuleDestroy {
       log(game.id, 'no start countdown: a round is already open');
       return;
     }
-    this.schedule(game.id, 'start', LEITNER_START_COUNTDOWN_MS);
+    this.schedule(game.id, 'start', ROUND_START_COUNTDOWN_MS);
   }
 
   /** After a round closed (any reason): the next one opens, or the game ends, when the reveal ends. */
@@ -82,14 +84,14 @@ export class LeitnerFlowService implements OnModuleDestroy {
         log(game.id, 'no next round: that was the final round');
         return;
       }
-      this.schedule(game.id, 'end', LEITNER_REVEAL_MS);
+      this.schedule(game.id, 'end', ROUND_REVEAL_MS);
       return;
     }
-    this.schedule(game.id, 'next', LEITNER_REVEAL_MS);
+    this.schedule(game.id, 'next', ROUND_REVEAL_MS);
   }
 
   /** The pending countdown, for the play view after a reload. */
-  countdown(gameId: string, now = Date.now()): LeitnerCountdown | null {
+  countdown(gameId: string, now = Date.now()): RoundCountdown | null {
     const entry = this.scheduled.get(gameId);
     if (!entry || entry.reason === 'end') return null;
     return {
@@ -153,7 +155,7 @@ export class LeitnerFlowService implements OnModuleDestroy {
       log(gameId, 'final reveal ended: ending the game');
       await this.autoEnd?.(gameId);
     } catch (error) {
-      this.logger.error(`Leitner auto-end failed for game ${gameId}`, error as Error);
+      this.logger.error(`Auto-end failed for game ${gameId}`, error as Error);
     }
   }
 
@@ -177,14 +179,14 @@ export class LeitnerFlowService implements OnModuleDestroy {
         questionId,
         serverTime: new Date().toISOString(),
       };
-      console.log(`[GAME] server | question_open | Question open | leitner auto questionId=${questionId} game="${game.title}"`);
+      console.log(`[GAME] server | question_open | Question open | auto questionId=${questionId} game="${game.title}"`);
       this.badgeStateService.broadcastDashboard(questionEvent);
       const stationNames = await this.gameDataRepository.getStationNamesByGameId(gameId);
       if (stationNames.length > 0) {
         this.badgeStateService.sendToPairNames(stationNames, questionEvent);
       }
     } catch (error) {
-      this.logger.error(`Leitner auto-open failed for game ${gameId}`, error as Error);
+      this.logger.error(`Auto-open failed for game ${gameId}`, error as Error);
     }
   }
 }
