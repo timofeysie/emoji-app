@@ -4,7 +4,7 @@ Follow-ups to [`creating-games-with-hashbrown.md`](creating-games-with-hashbrown
 (H0–H4 built). The decisions there (G1–G15) still apply. This doc only adds
 what each improvement needs.
 
-**Status:** planned 2026-11-23. I1a built 2026-11-28, see [I1a: what was built](#i1a-what-was-built). I1b not started.
+**Status:** planned 2026-11-23. I1a and I1b built 2026-11-28, see [I1a: what was built](#i1a-what-was-built) and [I1b: what was built](#i1b-what-was-built). Improvement 2 built 2026-11-29.
 
 ---
 
@@ -173,7 +173,7 @@ flow. Two small things are worth doing:
 | # | Milestone | Depends on |
 | --- | --- | --- |
 | I1a ✅ | **Create chapter button**: `CreateChapterButton` on the book page and New chapter on the owner's chapter pages, the language check (C5), the book-page refresh after Publish (C6), and the "New chapter for …" draft title. | H4c |
-| I1b | **"This book" in the chat**: `getCurrentPage`, prompt step 1 and the example, and `proposeChapter` setting the book's language. | I1a (C5, C6) |
+| I1b ✅ | **"This book" in the chat**: `getCurrentPage`, prompt step 1 and the example, and `proposeChapter` setting the book's language. | I1a (C5, C6) |
 
 I1a comes first because it can be tested without a model, and the chat path
 relies on its language check and refresh.
@@ -215,6 +215,46 @@ Changed from the plan:
 Not checked yet: the buttons on screen, and the refresh after publishing
 from the chat card, by hand in the browser.
 
+### I1b: what was built
+
+- **`chat/usePageChatArea.ts`** (new area, right after the core one in
+  `RichChatPanel`): the `getCurrentPage` tool and a short prompt section
+  (*call it for "this book", "this chapter", "this draft" or "this page";
+  never guess from earlier in the conversation*).
+  - `pageOf(pathname)` matches `/yalla/books/:book/chapters/:chapter/*`,
+    `/yalla/books/:book` and `/games/drafts/:draftId`.
+  - On a book or chapter page it fetches `/books/:book` (not cached) and
+    returns `book`, `title`, `owner`, `language`, `canAddChapters` (owner
+    `mine`), `nextChapter`, and on a chapter page `chapter` and
+    `chapterTitle`. On a draft page it returns the `draftId`, and elsewhere
+    `{ page: 'other', path }`.
+  - `nextChapterOf()` is one after the book's highest chapter number, as the
+    repository numbers a publish. The owner's book summary includes
+    archived chapters, so they are counted.
+  - The location is kept in a ref, so the tool doesn't change on every
+    navigation.
+- **Library chat area**:
+  - Prompt step 1 starts with "this book": call `getCurrentPage`, use its
+    book without asking when `canAddChapters`, otherwise say only their own
+    books take chapters and offer a new book or a remix (C1).
+  - New example: *"Let's make a new chapter for this book using this
+    content: …"*.
+  - `proposeChapter`'s `book` description mentions `getCurrentPage`.
+
+Changed from the plan: **`proposeChapter` doesn't overwrite the language
+with the book's.** It fetches the book and, when the model's language code
+isn't the book's, refuses before any draft is made, telling the model to
+use the book's code if the passage is in that language, or else tell the
+user and suggest a new book. Overwriting would have hidden a real mismatch
+(a Japanese passage in a Korean book), and a draft with the C5 problem
+couldn't be fixed from the chat, because `reviseChapterDraft` can't change
+the language.
+
+Not checked yet: no automated tests (no client unit runner; a throwaway
+script couldn't load the chat modules outside the app). With a real model,
+try the three cases in [Tests](#tests): a user book, the built-in book, and
+publishing from the card with the book page open.
+
 ### Open questions
 
 - **Should the chat see the page on every message?** C4 makes the model
@@ -227,3 +267,45 @@ from the chat card, by hand in the browser.
 - **Built-in book:** C1 hides the button. Should the built-in book instead
   offer *Create a chapter in a new book of mine*? Probably not: the button
   would then mean different things on different books.
+
+---
+
+## Improvement 2: drafts open in the Draft Game page, not in the chat
+
+### What we wanted
+
+After *"Let's create a new chapter in this book…"*, the chat showed the
+whole draft card inside the chat message, which the narrow panel cut off.
+The draft should open in the Draft Game page instead, and the chat should
+only say what was made.
+
+### What was built (2026-11-29)
+
+- **`chat/useOpenDraft.ts`**: a hook that gives tool handlers a function to
+  open `/games/drafts/:draftId`.
+- **`proposeGame`, `proposeChapter` and `remixChapter`** open the draft as
+  soon as it is saved, and return `openedInDraftPage: true`. While the model
+  fixes problems with `reviseGameDraft` or `reviseChapterDraft`, the page
+  shows each change by itself (`notifyDraftChanged`, as before).
+- **The chat no longer exposes `<GameDraft>` or `<ChapterDraft>`.** The
+  prompts say: never list the questions or the chapter in the chat; say in
+  a sentence or two what was made and what to check, then add
+  `<OpenDraft draftId=…>`, which is only a link. The examples were changed
+  to match. The library prompt uses the game area's `OpenDraft`.
+- **`OpenDraft` doesn't navigate when the page is already open**, so a
+  draft the tool just opened doesn't get a second history entry. After a
+  later revision, it brings the user back to the draft if they have moved
+  away.
+- New senses and patterns are confirmed on the draft page (**Confirm all N
+  new senses / patterns**), and the user creates the game or publishes the
+  chapter there.
+
+Left in place: `GameDraftCard` and `ChapterDraftCard` (the components) are
+no longer used. Their files still hold `OpenDraftTrigger`, `OpenGameTrigger`
+and `OpenYallaChapterTrigger`. Delete the two cards, or move the triggers
+out, once the new flow has been tried.
+
+Not checked yet: by hand with a real model. Things to check:
+- the page opens while the model is still revising;
+- the reply is short and ends with the link;
+- the model doesn't try to show the old cards.

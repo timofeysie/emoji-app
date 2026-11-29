@@ -19,7 +19,8 @@ import { shuffleOptions } from '../../game-authoring/useGameGeneration';
 import type { ChatArea } from '../chat-area';
 import { section } from '../prompt-sections';
 import { applyRevision, findPassage, mixMismatch, type DraftRevision } from './game-draft-tools';
-import { GameDraftCard, OpenDraftTrigger, OpenGameTrigger } from './GameDraftCard';
+import { useOpenDraft } from '../useOpenDraft';
+import { OpenDraftTrigger, OpenGameTrigger } from './GameDraftCard';
 
 const mixIds = [...QUESTION_MIXES.map((mix) => mix.id), 'custom'] as const;
 const presetCounts = QUESTION_MIXES.map(
@@ -60,16 +61,18 @@ function draftForModel({ draft }: DraftView) {
 /**
  * Making single games in the chat (docs/hashbrown/creating-games-with-hashbrown.md,
  * H1b). The AI's game goes into a server-side draft through `proposeGame`
- * (G2), the chat shows it with `<GameDraft>`, and only the user creates the
+ * (G2), which opens in the Draft Game page beside the chat, and only the user creates the
  * game from it (G1). `userTexts` returns what the user has typed, so the
  * pasted passage is kept as the source without the model copying it back.
  */
 export function useGameAuthoringChatArea(userTexts: () => readonly string[]): ChatArea {
+  const openDraft = useOpenDraft();
   const proposeGame = useTool({
     name: 'proposeGame',
     description:
-      'Save a game you wrote from a passage the user pasted as a new draft. Returns the draftId and any problems ' +
-      'that stop it being created (fix them with reviseGameDraft). It never creates the game: the user does that.',
+      'Save a game you wrote from a passage the user pasted as a new draft, and open it in the Draft Game page. Returns ' +
+      'the draftId and any problems that stop it being created (fix them with reviseGameDraft). It never creates the ' +
+      'game: the user does that.',
     schema: s.object('A drafted game', {
       passageStart: s.string('The first 8 or so words of the passage, copied exactly from the user\'s message'),
       mix: s.enumeration(
@@ -97,8 +100,10 @@ export function useGameAuthoringChatArea(userTexts: () => readonly string[]): Ch
           settings,
           payload: { ...content, language },
         });
+        openDraft(draft.id);
         return {
           draftId: draft.id,
+          openedInDraftPage: true,
           problems: draft.problems.map((problem) => problem.message),
           mixProblem: mixMismatch(input.mix, content.questions),
           passageKept: passage.ok ? true : `no: ${passage.reason}`,
@@ -214,13 +219,6 @@ export function useGameAuthoringChatArea(userTexts: () => readonly string[]): Ch
   return {
     tools: [proposeGame, reviseGameDraft, getMyDrafts, getGameDraft],
     components: [
-      exposeComponent(GameDraftCard, {
-        name: 'GameDraft',
-        description:
-          'Show a game draft: its questions and answers, its problems, and buttons for the user to create the game, ' +
-          'discard the draft or open it in the Draft Game page.',
-        props: { draftId: s.string('The draftId from proposeGame or getMyDrafts') },
-      }),
       exposeComponent(OpenGameTrigger, {
         name: 'OpenGame',
         description: 'Open a game\'s page when the user asks to see it.',
@@ -228,17 +226,22 @@ export function useGameAuthoringChatArea(userTexts: () => readonly string[]): Ch
       }),
       exposeComponent(OpenDraftTrigger, {
         name: 'OpenDraft',
-        description: 'Open a draft in the Draft Game page, where the user has more room to edit it.',
+        description:
+          'Open a game or chapter draft in the Draft Game page, beside the chat, where the user checks and edits it. ' +
+          'Shows only a link in the chat.',
         props: { draftId: s.string('The draft id') },
       }),
     ],
     prompt: section`
       ## Making games from a passage
       A signed-in user can paste a passage (for example a few paragraphs of a
-      Korean story) and ask for a quiz game. You write the questions, save them
-      as a draft with proposeGame, and show the draft with <GameDraft>. Only the
-      user can turn a draft into a game, with the Create game button: never say
-      the game is created until they have done that.
+      Korean story) and ask for a quiz game. You write the questions and save
+      them as a draft with proposeGame, which opens the draft in the Draft Game
+      page beside the chat. Never list the questions in the chat: say in a
+      sentence or two what you made and what to check, and add
+      <OpenDraft draftId=…> as the link to it. Only the user can turn a draft
+      into a game, with the Create game button on that page: never say the
+      game is created until they have done that.
 
       Question mixes (counts for 10 questions; scale them for other totals):
       ${mixPresetsText()}
@@ -262,7 +265,8 @@ export function useGameAuthoringChatArea(userTexts: () => readonly string[]): Ch
       ("make question 4 about grammar") wins over the mix. When the user asks for a change ("make question 4 harder",
       "replace the last two with comprehension questions"), call getGameDraft
       if you aren't sure what the questions are now, then reviseGameDraft with
-      only those changes, and show the draft again. When they ask to continue
+      only those changes, then say what changed and add <OpenDraft> again (the
+      page shows the change by itself). When they ask to continue
       an earlier game, call getMyDrafts to find it.
 
       ### EXAMPLES
@@ -273,8 +277,8 @@ export function useGameAuthoringChatArea(userTexts: () => readonly string[]): Ch
       </assistant>
       <assistant>
         <ui>
-          <Markdown>Here's a draft: 6 vocabulary, 2 grammar and 2 comprehension questions. Check the answers, then click Create game.</Markdown>
-          <GameDraft draftId="draft id from proposeGame" />
+          <Markdown>I've opened the draft beside the chat: 6 vocabulary, 2 grammar and 2 comprehension questions. Check the answers, then click Create game.</Markdown>
+          <OpenDraft draftId="draft id from proposeGame" />
         </ui>
       </assistant>
 
@@ -288,7 +292,7 @@ export function useGameAuthoringChatArea(userTexts: () => readonly string[]): Ch
       <assistant>
         <ui>
           <Markdown>I replaced question 4 with a grammar question.</Markdown>
-          <GameDraft draftId="the same draft id" />
+          <OpenDraft draftId="the same draft id" />
         </ui>
       </assistant>
 

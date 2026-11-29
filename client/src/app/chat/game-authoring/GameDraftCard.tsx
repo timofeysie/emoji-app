@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { CircleCheck, ExternalLink, Gamepad2, Loader2, Trash2 } from 'lucide-react';
 import { Button } from '../../shared/button';
 import { cn } from '../../shared/utils';
@@ -183,8 +183,10 @@ export function GameDraftCard({ draftId }: { draftId: string }) {
 /** Opens a page once when the chat renders it, like `AddSceneDialogTrigger`. */
 function useOpenOnce(path: string) {
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   useEffect(() => {
-    navigate(path);
+    // proposeGame and proposeChapter already opened it: no second history entry.
+    if (pathname !== path) navigate(path);
     // Once per message: re-renders of the chat must not navigate again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

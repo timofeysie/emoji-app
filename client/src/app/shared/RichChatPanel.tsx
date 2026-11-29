@@ -7,6 +7,7 @@ import { ContextMeter } from '../chat/ContextMeter';
 import { composePrompt, type PromptSection } from '../chat/prompt-sections';
 import { useSmartHomeChatArea } from '../chat/smart-home/useSmartHomeChatArea';
 import { useCoreChatArea } from '../chat/useCoreChatArea';
+import { usePageChatArea } from '../chat/usePageChatArea';
 import { useGameAuthoringChatArea } from '../chat/game-authoring/useGameAuthoringChatArea';
 import { useLibraryChatArea } from '../chat/library/useLibraryChatArea';
 import { useLeitnerChatArea } from '../chat/leitner/useLeitnerChatArea';
@@ -24,6 +25,7 @@ export const RichChatPanel = () => {
   // Each area adds its tools, components and prompt section, in this order.
   const areas = [
     useCoreChatArea(),
+    usePageChatArea(),
     useGameAuthoringChatArea(() => userTextsRef.current),
     useLibraryChatArea(() => userTextsRef.current),
     useLeitnerChatArea(),
@@ -125,7 +127,8 @@ export const RichChatPanel = () => {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex min-h-0 flex-col lg:flex-1">
-        <ScrollArea className="max-h-48 lg:flex-1" ref={scrollAreaRef}>
+        {/* Small screens: a short strip under the page. lg: the whole column, scrolling only when it overflows. */}
+        <ScrollArea className="max-h-48 lg:max-h-none lg:min-h-0 lg:flex-1" ref={scrollAreaRef}>
           <div className="flex flex-col gap-2 px-2">
             {messages.map((message, index, array) => (
               <RichMessage
