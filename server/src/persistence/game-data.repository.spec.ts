@@ -1,5 +1,5 @@
 import { ClientSession } from 'mongoose';
-import { GameDataRepository } from './game-data.repository';
+import { GameDataRepository, GameNotActiveError } from './game-data.repository';
 import { MongoService } from './mongo.service';
 
 type LeanQuery<T> = { lean: jest.Mock<Promise<T>, []> };
@@ -103,7 +103,7 @@ describe('GameDataRepository', () => {
 
   it('submits guess in happy path', async () => {
     models.Game.findById.mockReturnValue(
-      createLeanQuery({ _id: 'g1', title: 'Demo Night' }),
+      createLeanQuery({ _id: 'g1', title: 'Demo Night', state: 'active' }),
     );
     models.Question.findOne.mockReturnValue(
       createLeanQuery({ _id: 'q1', state: 'open', gameId: 'g1' }),
@@ -150,7 +150,7 @@ describe('GameDataRepository', () => {
 
   it('throws when question is not open', async () => {
     models.Game.findById.mockReturnValue(
-      createLeanQuery({ _id: 'g1', title: 'Demo Night' }),
+      createLeanQuery({ _id: 'g1', title: 'Demo Night', state: 'active' }),
     );
     models.Question.findOne.mockReturnValue(
       createLeanQuery({ _id: 'q1', state: 'closed', gameId: 'g1' }),
@@ -170,7 +170,7 @@ describe('GameDataRepository', () => {
 
   it('returns isCorrect false when no card group and no slotLabel (unknown card)', async () => {
     models.Game.findById.mockReturnValue(
-      createLeanQuery({ _id: 'g1', title: 'Demo Night' }),
+      createLeanQuery({ _id: 'g1', title: 'Demo Night', state: 'active' }),
     );
     models.Question.findOne.mockReturnValue(
       createLeanQuery({ _id: 'q1', state: 'open', gameId: 'g1' }),
@@ -259,7 +259,7 @@ describe('GameDataRepository', () => {
   });
 
   it('stores the scanning badge as the player and the relay as the station', async () => {
-    models.Game.findById.mockReturnValue(createLeanQuery({ _id: 'g1', title: 'Demo Night' }));
+    models.Game.findById.mockReturnValue(createLeanQuery({ _id: 'g1', title: 'Demo Night', state: 'active' }));
     models.PairBinding.findOne.mockReturnValue(
       createLeanQuery({ pairName: 'white-2', stationName: 'white' }),
     );
@@ -298,8 +298,25 @@ describe('GameDataRepository', () => {
     );
   });
 
+  it('rejects a guess while the game is paused, before storing anything', async () => {
+    models.Game.findById.mockReturnValue(createLeanQuery({ _id: 'g1', title: 'Demo Night', state: 'paused' }));
+    models.Question.findOne.mockReturnValue(createLeanQuery({ _id: 'q1', state: 'open', gameId: 'g1' }));
+
+    await expect(
+      repository.submitGuess({
+        gameId: '507f1f77bcf86cd799439024',
+        questionId: '507f1f77bcf86cd799439025',
+        pairName: 'white',
+        badgeName: 'white',
+        cardUid: 'DB:93:B7:08',
+        slotLabel: 'B',
+      }),
+    ).rejects.toThrow(GameNotActiveError);
+    expect(models.Guess.create).not.toHaveBeenCalled();
+  });
+
   it('rejects a guess from a badge that is not bound to the station', async () => {
-    models.Game.findById.mockReturnValue(createLeanQuery({ _id: 'g1', title: 'Demo Night' }));
+    models.Game.findById.mockReturnValue(createLeanQuery({ _id: 'g1', title: 'Demo Night', state: 'active' }));
     models.PairBinding.findOne.mockReturnValue(createLeanQuery(null));
 
     await expect(
@@ -316,7 +333,7 @@ describe('GameDataRepository', () => {
   });
 
   it('keys a Mode 1 guess by pairName without a binding lookup', async () => {
-    models.Game.findById.mockReturnValue(createLeanQuery({ _id: 'g1', title: 'Demo Night' }));
+    models.Game.findById.mockReturnValue(createLeanQuery({ _id: 'g1', title: 'Demo Night', state: 'active' }));
     models.Question.findOne.mockReturnValue(
       createLeanQuery({ _id: 'q1', state: 'open', gameId: 'g1' }),
     );
@@ -611,6 +628,25 @@ describe('GameDataRepository', () => {
     });
     expect(models.PairBinding.updateMany).not.toHaveBeenCalled();
     expect(models.Guess.deleteMany).toHaveBeenCalled();
+  });
+
+  it('keeps startedAt on Resume, so guesses from before the pause still score', async () => {
+    models.Game.findById.mockReturnValue(createLeanQuery({ state: 'paused' }));
+
+    const result = await repository.setGameState({ gameId: '507f1f77bcf86cd799439024', state: 'active' });
+
+    expect(result).toEqual({ gameId: '507f1f77bcf86cd799439024', state: 'active', previousState: 'paused' });
+    expect(models.Game.updateOne).toHaveBeenCalledWith(expect.anything(), { $set: { state: 'active' } });
+  });
+
+  it('sets startedAt on Start Game', async () => {
+    models.Game.findById.mockReturnValue(createLeanQuery({ state: 'lobby' }));
+
+    await repository.setGameState({ gameId: '507f1f77bcf86cd799439024', state: 'active' });
+
+    expect(models.Game.updateOne).toHaveBeenCalledWith(expect.anything(), {
+      $set: { state: 'active', startedAt: expect.any(Date) },
+    });
   });
 
   it('refuses Play Again / Restart for a Leitner game (single-use, L8)', async () => {

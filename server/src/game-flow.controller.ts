@@ -1,7 +1,7 @@
 import { Body, Controller, Get, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { z, ZodError } from 'zod';
-import { cardSlotProblem, GameDataRepository } from './persistence/game-data.repository';
+import { cardSlotProblem, GameDataRepository, GameNotActiveError } from './persistence/game-data.repository';
 import { REVEAL_SECONDS } from './persistence/domain-types';
 import { learningTagSchema } from './learning/learning-object';
 import { BadgeStateService } from './badge-state.service';
@@ -127,11 +127,12 @@ function getValidationErrors(error: ZodError): Array<{ path: string; message: st
   }));
 }
 
-/** Maps a new game state to the event name sent to bound controllers. */
+/** Maps a new game state to the event name sent to bound controllers (Resume sends `game.resumed`). */
 const controllerEventForState: Partial<Record<string, string>> = {
   ready: 'game.ready',
   lobby: 'game.opened',
   active: 'game.started',
+  paused: 'game.paused',
   completed: 'game.ended',
   cancelled: 'game.ended',
 };
@@ -523,7 +524,8 @@ export class GameFlowController {
   ): Promise<{ openedQuestionId: string | null; leitnerExport: Record<string, unknown> | undefined }> {
     // Read before the transition: Play Again / Restart deletes the bindings.
     const stationNames = await this.gameDataRepository.getStationNamesByGameId(gameId);
-    await this.gameDataRepository.setGameState({ gameId, state });
+    const { previousState } = await this.gameDataRepository.setGameState({ gameId, state });
+    const resumed = state === 'active' && previousState === 'paused';
 
     if (state === 'lobby') {
       // Backstop for missed roster posts: bound stations match their live roster.
@@ -583,7 +585,8 @@ export class GameFlowController {
         });
       }
     } else {
-      const controllerEvent = controllerEventForState[state];
+      // game.started would reset the round on the Zero; a resumed game carries on where it was.
+      const controllerEvent = resumed ? 'game.resumed' : controllerEventForState[state];
       if (controllerEvent && stationNames.length > 0) {
         this.badgeStateService.sendToPairNames(stationNames, {
           type: controllerEvent,
@@ -596,8 +599,9 @@ export class GameFlowController {
     // Start Game → arm NFC: open the next closed question and notify controllers.
     // Without this, devices stay on green "active" and never poll for cards.
     // Games whose rounds open by themselves count down into their first round instead (continuous flow).
+    // Resume opens nothing: an open round carries on, and between rounds the referee opens the next.
     let openedQuestionId: string | null = null;
-    if (state === 'active' && !(gameDetail && advancesByItself(gameDetail) && this.roundFlow)) {
+    if (state === 'active' && !resumed && !(gameDetail && advancesByItself(gameDetail) && this.roundFlow)) {
       openedQuestionId = await this.gameDataRepository.openNextQuestionForGame(gameId);
       if (openedQuestionId) {
         const questionEvent = {
@@ -813,6 +817,12 @@ export class GameFlowController {
         return;
       }
 
+      // Opening a round would arm the badges of a paused game.
+      if ((await this.gameDataRepository.getGameDetail(gameId))?.state === 'paused') {
+        res.status(409).json({ error: 'The game is paused; resume it before opening a round.' });
+        return;
+      }
+
       // One round at a time: two open rounds leave guesses ambiguous and stall
       // the Leitner auto-advance, which only opens a round when none is open.
       const openQuestionId = await this.gameDataRepository.getOpenQuestionId(gameId);
@@ -893,7 +903,8 @@ export class GameFlowController {
         serverTime: new Date().toISOString(),
       });
     } catch (error) {
-      res.status(400).json({ error: 'Failed to submit guess', message: String(error) });
+      const status = error instanceof GameNotActiveError ? 409 : 400;
+      res.status(status).json({ error: 'Failed to submit guess', message: String(error) });
       return;
     }
 

@@ -403,3 +403,54 @@ Referee (app)              Server             Zero               Pico
 | Guess payload | `pairName` | `pairName` + `badgeName` |
 | Dashboard | One-slot station card | Station card with one slot per roster name |
 | Pico code changes | None | None |
+
+---
+
+## State Reference
+
+A unified, at-a-glance list of the game states. The graphic is the shared
+badge and controller display; see the
+[three-platform reference](#three-platform-game-state-display-reference) for
+per-device detail.
+
+| Index | State | Unified graphic | Description (non-technical) |
+| --- | --- | --- | --- |
+| 1 | `mode` | White `G` | The station is in game mode and waiting for a game. |
+| 2 | `lobby` | Yellow centre square, green and red corners | A game is open; the player chooses to join or sit out. |
+| 3 | `lobby_joined` | White square outline | The player has joined and is waiting for the game to start. |
+| 4 | `active` | Solid green square | The game has started; the first round is about to open. |
+| 5 | `question_open` | Question mark | A question is live; the player scans a card to answer. |
+| 6 | `card_scanned` | Green square outline | The answer is in and being checked. |
+| 7 | `correct` | Blue circle | The answer was right. |
+| 8 | `wrong` | Red X | The answer was wrong. |
+| 9 | `ready_prompt` | Green and red corners | The round is over; the player says whether they are ready for the next one. |
+| 10 | `ready` | Green corner | The player is ready for the next round. |
+| 11 | `wait` | Red corner | The player wants to wait before the next round. |
+| 12 | Next round waiting | Keeps the ready, wait, or prompt graphic | Everyone is waiting for the referee to open the next round. |
+| 13 | `rounds_complete` | Solid yellow square | All rounds are finished; waiting for the referee to end the game. |
+| 14 | `paused` | Keeps the current graphic | The referee has paused the game. |
+| 15 | `game_ended` | `DONE` / `GAME OVER` | The game is over with no win or loss to show. |
+| 16 | `winner` | Fireworks | The player won. |
+| 17 | `loser` | Rain | The player did not win. |
+
+## Referee states
+
+When a group plays together, the referee uses a hand signal and a spoken call,
+the way sports officials do, so that everyone moves to the next step together.
+The signal goes with the matching app action; the app changes the game state,
+and the signal tells the players in the room what just happened. Index numbers
+match the [State Reference](#state-reference) table.
+
+| Index | State | Referee signal | Call | App action | Inspired by |
+| --- | --- | --- | --- | --- | --- |
+| 2 | `lobby` | Arm raised, open palm, then sweep it toward the players | "Players, take your places!" | Open for joining | Soccer referee calling the teams onto the pitch |
+| 4 | `active` | One short whistle, then point straight ahead | "Play ball!" | Start game | Baseball umpire starting play; soccer kick-off |
+| 5 | `question_open` | Both hands toss upward | "Question up!" | Open round | Basketball tip-off |
+| 7 / 8 | `correct` / `wrong` | Correct: both arms straight up. Wrong: arms crossed and uncrossed low in front | "Good!" / "No!" | None (automatic) | Rugby try; American football incomplete pass |
+| 9 | `ready_prompt` | Point to each player in turn | "Ready?" | Close round (or automatic) | Boxing referee checking each corner before a round |
+| 11 | `wait` | Open palm held out toward the waiting player | "Hold." | None (player choice) | Referee holding play while a player gets ready |
+| 12 | Next round waiting | Raise one finger, then lower it as the round opens | "Set…" | Open next round | Athletics starter: "On your marks, set" |
+| 13 | `rounds_complete` | Arms crossed above the head | "That's all the rounds!" | None (automatic) | End of a period in many sports |
+| 14 | `paused` | Hands make a T | "Time out!" | Pause | Basketball and American football timeout |
+| 15 | `game_ended` | Three whistles, both arms point to the centre | "Full time!" | End game | Soccer full-time whistle |
+| 16 / 17 | `winner` / `loser` | Raise the winner's arm, then all players shake hands | "Winner!" / "Well played!" | None (shown after End game) | Boxing referee raising the winner's arm; handshake line |

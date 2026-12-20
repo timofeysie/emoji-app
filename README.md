@@ -445,6 +445,12 @@ On a mac:
 ifconfig
 ```
 
+Or to see only the ip address:
+
+```sh
+ipconfig getifaddr en0
+```
+
 On Windows ook for the **IPv4 Address** under your active network adapter (e.g. `192.168.1.xxx`).
 On a mac look for the "en0:" section which starts "inet 192.168.68.54 netmask ..."
 

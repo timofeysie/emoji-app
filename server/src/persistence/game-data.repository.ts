@@ -54,6 +54,14 @@ export type CardSlotCheck = {
   missing: Array<{ slotLabel: SlotLabel; questionSequences: number[] }>;
 };
 
+/** A guess for a game that isn't being played: paused, or not started or already over. */
+export class GameNotActiveError extends Error {
+  constructor(state: string | null) {
+    super(state === 'paused' ? 'The game is paused.' : `The game is not active (${state ?? 'not found'}).`);
+    this.name = 'GameNotActiveError';
+  }
+}
+
 /** `A–D` for consecutive slots, else `A, C`. */
 function slotRange(slots: SlotLabel[]): string {
   const codes = slots.map((slot) => slot.charCodeAt(0));
@@ -839,6 +847,10 @@ export class GameDataRepository {
     return this.withOptionalTransaction(async (session) => {
       const game = await Game.findById(asObjectId(input.gameId), undefined, { session }).lean();
       const gameTitle = game?.title ?? '';
+      // A paused game ignores taps; old badge firmware still sends them (hardware-failures.md, 4.4).
+      if (game?.state !== 'active') {
+        throw new GameNotActiveError(game?.state ?? null);
+      }
 
       if (input.badgeName && input.pairName && input.badgeName !== input.pairName) {
         const binding = await PairBinding.findOne(
@@ -1059,7 +1071,9 @@ export class GameDataRepository {
     };
   }
 
-  async setGameState(input: { gameId: string; state: GameState }): Promise<{ gameId: string; state: GameState }> {
+  async setGameState(
+    input: { gameId: string; state: GameState },
+  ): Promise<{ gameId: string; state: GameState; previousState: GameState }> {
     const { Game } = this.mongoService.getModels();
     const game = await Game.findById(asObjectId(input.gameId)).lean();
     if (!game) {
@@ -1106,11 +1120,12 @@ export class GameDataRepository {
       // Clear prior-run guesses so uniq_guess_per_pair does not block replay.
       await Guess.deleteMany({ gameId: gid });
 
-      return { gameId: input.gameId, state: input.state };
+      return { gameId: input.gameId, state: input.state, previousState: currentState };
     }
 
+    // Resume keeps the run's startedAt: guesses and scores are scoped to it.
     const timestampFields: Partial<Record<GameState, string>> = {
-      active: 'startedAt',
+      ...(currentState === 'paused' ? {} : { active: 'startedAt' }),
       completed: 'endedAt',
       cancelled: 'endedAt',
     };
@@ -1121,7 +1136,7 @@ export class GameDataRepository {
       { $set: { state: input.state, ...(timestampField ? { [timestampField]: new Date() } : {}) } },
     );
 
-    return { gameId: input.gameId, state: input.state };
+    return { gameId: input.gameId, state: input.state, previousState: currentState };
   }
 
   /**
@@ -1305,7 +1320,7 @@ export class GameDataRepository {
             });
           }
         }
-        if (state === 'active' && !openQuestion) {
+        if ((state === 'active' || state === 'paused') && !openQuestion) {
           const playableQuestions = await Question.find({
             gameId: primary.gameId,
             state: { $ne: 'archived' },
