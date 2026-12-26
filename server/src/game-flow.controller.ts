@@ -872,7 +872,11 @@ export class GameFlowController {
   async submitGuess(@Body() body: unknown, @Res() res: Response): Promise<void> {
     const result = submitGuessSchema.safeParse(body);
     if (!result.success) {
-      res.status(400).json({ error: 'Validation failed', details: getValidationErrors(result.error) });
+      const details = getValidationErrors(result.error);
+      console.log(
+        `[GAME] server | guess_rejected | HTTP 400 validation ${details.map((d) => `${d.path}: ${d.message}`).join('; ')}`,
+      );
+      res.status(400).json({ error: 'Validation failed', details });
       return;
     }
 
@@ -904,6 +908,12 @@ export class GameFlowController {
       });
     } catch (error) {
       const status = error instanceof GameNotActiveError ? 409 : 400;
+      const { gameId, questionId, pairName, badgeName, cardUid, slotLabel } = result.data;
+      console.log(
+        `[GAME] server | guess_rejected | HTTP ${status} gameId=${gameId} questionId=${questionId} ` +
+          `station=${pairName ?? '-'} badge=${badgeName ?? '-'} card=${cardUid ?? '-'} slot=${slotLabel ?? '-'} ` +
+          `reason=${error instanceof Error ? error.message : String(error)}`,
+      );
       res.status(status).json({ error: 'Failed to submit guess', message: String(error) });
       return;
     }

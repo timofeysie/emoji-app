@@ -1,6 +1,6 @@
 # Hardware failure alerts
 
-**Status:** 🟡 in progress — step 1 done
+**Status:** 🟡 in progress — steps 1–2 done
 
 If a badge's NFC reader stops working, or a controller loses its badge,
 while a game is running, the game pauses itself and the referee sees why.
@@ -98,7 +98,11 @@ Every `NFC_PROBE_S = 3` seconds, from the main loop (not the BLE IRQ):
   `i2c.readfrom_mem(0x2C, 0x37, 1)` on the same bus (0x2C is the PiicoDev RFID
   default address — verify on our modules).
 - Also count `OSError`s from the existing game and legacy NFC polls as failed
-  probes, and stop the 10 ms error spam (log on state change only).
+  probes, and stop the 10 ms error spam (log on state change only). Only
+  `OSError` counts (an I2C failure); a BLE send error has its own `try` so it
+  can never mark the reader failed. Polls don't run while the reader isn't `ok`.
+- If the library exposes neither `_rreg` nor `i2c`, the probe logs that once
+  and only poll errors count.
 - `NFC_FAIL_AFTER = 2` consecutive failures → `failed`. One success → `ok`.
 - While `failed` or `missing`, try to re-create `PiicoDev_RFID` every
   `NFC_REINIT_S = 10` s, so a reseated cable recovers without a reboot.
@@ -108,9 +112,12 @@ catch a broken antenna coil; see [Limitations](#8-limitations).
 
 ### Reporting to the Zero
 
-New Pico → Zero notify (TX characteristic), sent:
+New Pico → Zero notify (TX characteristic), sent only to Zeros past
+`PAIR_OK`:
 
-- straight after `PAIR_OK`,
+- about 1 s after `PAIR_OK`, from the main loop. Not straight after it: the
+  Zero takes the first notify after `PAIR:` as the handshake reply, so an
+  `HW:` sent with it could fail the pairing,
 - on every state change,
 - and every `HW_REPORT_S = 5` s from the main loop (this doubles as a
   main-loop liveness signal).
@@ -119,7 +126,13 @@ New Pico → Zero notify (TX characteristic), sent:
 HW:nfc=ok
 HW:nfc=failed;err=EIO
 HW:nfc=missing;err=EIO
+HW:nfc=failed;err=ver:0x00
 ```
+
+`err` is the errno name, or `ver:0x..` for a VersionReg that reads 0x00 /
+0xFF or differs from the first good read. It never contains `;` or `=`.
+
+Zero firmware before step 3 logs an `HW:` line only when it changes.
 
 Use the `HW:` prefix, not `NFC:` — `NFC:<card_id>` is the legacy card path
 and the Zero would treat the text as a card ID. Keep it `key=value;...` so we
@@ -127,8 +140,10 @@ can add `battery=` later without a new message.
 
 ### On the badge itself
 
-While `nfc != ok` and the game is `question_open`, show a red cross-out
-glyph instead of `?` so the player sees the badge is not listening. (The Zero
+While `nfc != ok` and the game is `question_open`, show the `?` struck
+through by a red diagonal (bottom-left to top-right) instead of `?`, so the
+player sees the badge is not listening. It redraws as soon as the state
+changes. (The Zero
 will also get `game.paused`; this covers the gap before it arrives.)
 
 Bump the Pico `VERSION`.
@@ -471,7 +486,7 @@ Each step is shippable on its own and keeps old firmware working.
 | # | Step | Where |
 | --- | --- | --- |
 | 1 ✅ | **Paused means paused**: `game.paused` / `game.resumed` events, `submitGuess` rejects unless `active`, Zero + Pico handle `paused`, no new question on resume | `game-flow.controller.ts`, `game-data.repository.ts`, `emoji-os-zero.py`, `emoji-os-pico.py` |
-| 2 | **Pico NFC health**: probe, re-init, `HW:` reports, error spam removed, cross-out glyph | `emoji-os-pico.py` |
+| 2 ✅ | **Pico NFC health**: probe, re-init, `HW:` reports, error spam removed, cross-out glyph | `emoji-os-pico.py` |
 | 3 | **Zero relays health**: parse `HW:`, `nfcStatus` / `nfcError` in status posts, immediate post on change, frozen-Pico watchdog | `emoji-os-zero.py` |
 | 4 | **Server status**: schema + DTOs + broadcast | `badge-state.service.ts` |
 | 5 | **Badge card NFC icon**: replace status text, orange / red badge name, extract reusable card | `BadgesView.tsx`, `badge-stations.ts` |
