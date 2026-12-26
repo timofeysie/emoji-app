@@ -296,6 +296,9 @@ Cleared on resume. Include `pause` in `getGameDetail` / the play view.
   count guesses after `startedAt`, so a pause wiped the score so far.
 - The referee can't open a round while paused (409); closing one is allowed.
   The Zero holds every `GAME:*` while paused and re-syncs on `game.resumed`.
+- Rounds that open by themselves (Leitner, `autoAdvance`): Resume counts
+  down into the next round, or, when the pause came during the final
+  round's reveal, finishes the reveal and ends the game.
 
 ### 4.5 Starting and resuming with a fault
 

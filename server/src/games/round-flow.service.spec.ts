@@ -114,6 +114,24 @@ describe('RoundFlowService', () => {
     expect(repository.openNextUnplayedQuestion).not.toHaveBeenCalled();
   });
 
+  it('ends a game resumed after its final round instead of counting down to nothing', async () => {
+    const autoEnd = jest.fn().mockResolvedValue(undefined);
+    flow.setAutoEnd(autoEnd);
+    const played = (id: string) =>
+      ({ id, state: 'closed', closedAt: '2026-10-24T09:05:00.000Z' }) as GameDetail['questions'][number];
+    const finished = detail({ questions: [played('q1'), played('q2')] });
+    repository.getGameDetail.mockResolvedValue(finished);
+
+    flow.onQuestionClosed(detail(), true);
+    flow.onGameState(finished, 'paused');
+    flow.onGameState(finished, 'active');
+    expect(flow.countdown(GAME_ID)).toBeNull();
+    await jest.advanceTimersByTimeAsync(ROUND_REVEAL_MS);
+
+    expect(autoEnd).toHaveBeenCalledWith(GAME_ID);
+    expect(repository.openNextUnplayedQuestion).not.toHaveBeenCalled();
+  });
+
   it('does not end a game the referee paused or ended during the final reveal', async () => {
     const autoEnd = jest.fn().mockResolvedValue(undefined);
     flow.setAutoEnd(autoEnd);

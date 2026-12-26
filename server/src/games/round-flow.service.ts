@@ -71,7 +71,10 @@ export class RoundFlowService implements OnModuleDestroy {
   }
 
   /** After a game state change: count down into the first open round, or stop. */
-  onGameState(game: Pick<GameDetail, 'id' | 'kind' | 'autoAdvance' | 'questions'> | null, state: string): void {
+  onGameState(
+    game: Pick<GameDetail, 'id' | 'kind' | 'autoAdvance' | 'revealSeconds' | 'questions'> | null,
+    state: string,
+  ): void {
     if (!game) return;
     if (!advancesByItself(game)) {
       // Switched off while paused: nothing may still be pending.
@@ -85,6 +88,12 @@ export class RoundFlowService implements OnModuleDestroy {
     }
     if (game.questions.some((question) => question.state === 'open')) {
       log(game.id, 'no start countdown: a round is already open');
+      return;
+    }
+    const playable = game.questions.filter((question) => question.state !== 'archived');
+    if (this.autoEnd && playable.length > 0 && playable.every((question) => question.closedAt)) {
+      // Resumed after the final round (paused during its reveal): finish the reveal, then end.
+      this.schedule(game.id, 'end', revealMsOf(game));
       return;
     }
     this.schedule(game.id, 'start', ROUND_START_COUNTDOWN_MS);
