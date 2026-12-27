@@ -36,6 +36,7 @@ function snapshot(overrides: Partial<PairBindingSnapshot> = {}): PairBindingSnap
     readyForNextQuestion: null,
     openQuestionId: null,
     roundsComplete: false,
+    pauseReason: null,
     players: [],
     ...overrides,
   };

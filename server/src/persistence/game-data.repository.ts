@@ -440,6 +440,8 @@ export type PairBindingSnapshot = {
   readyForNextQuestion: boolean | null;
   openQuestionId: string | null;
   roundsComplete: boolean;
+  /** Why the game is paused (so a reconnecting Zero can show it); null unless `paused`. */
+  pauseReason: PauseReason | null;
   players: PlayerSnapshot[];
 };
 
@@ -1496,12 +1498,17 @@ export class GameDataRepository {
     let state: GameState | null = null;
     let openQuestionId: string | null = null;
     let roundsComplete = false;
+    let pauseReason: PauseReason | null = null;
     const guessByPlayer = new Map<string, { slotLabel: string | null; isCorrect: boolean }>();
 
     if (gameId) {
       const game = await Game.findById(primary.gameId).lean();
       if (game) {
         state = game.state as GameState;
+        if (state === 'paused') {
+          // Games paused before hardware alerts have no `pause`: a referee pause.
+          pauseReason = (game.pause?.reason as PauseReason | undefined) ?? 'referee';
+        }
         const openQuestion = await Question.findOne({ gameId: primary.gameId, state: 'open' }).lean();
         openQuestionId = openQuestion ? (openQuestion._id as Types.ObjectId).toString() : null;
         if (openQuestion) {
@@ -1546,6 +1553,7 @@ export class GameDataRepository {
       readyForNextQuestion: readiness.length === 1 ? readiness[0] : null,
       openQuestionId,
       roundsComplete,
+      pauseReason,
       players: players.map((p) => {
         const guess = guessByPlayer.get(p.pairName);
         return {

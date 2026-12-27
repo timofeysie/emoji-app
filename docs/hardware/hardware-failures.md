@@ -182,6 +182,15 @@ Bump the Pico `VERSION`.
    fields, so the new fields are safe before step 4.
 4. **Badge loss** is already posted as `disconnected`. No change, except to
    post it **once, immediately** (it already does via `_on_pico_disconnect`).
+
+   *As found in testing:* a badge that loses power is often not reported
+   by BlueZ as disconnected for a long time, so `_on_pico_disconnect` never
+   fired and the game kept going. The 5 s `STATUS` heartbeat is now an
+   acknowledged write with a 3 s timeout, run for all badges at once
+   (`_heartbeat_link`). `HEARTBEAT_FAIL_AFTER = 2` misses in a row drop the
+   link (`_drop_silent_link`): post `disconnected`, close the client, rescan.
+   The badge is reported 10–16 s after it loses power, and the
+   server's 5 s grace period follows.
 5. **Handle `game.paused` / `game.resumed`** in `_ws_handle_event`: set
    `_ws_game_state = "paused"`, send `GAME:paused` to every connected badge,
    and show `PAUSED` on the LCD (`_game_status_label`). On `game.resumed` go

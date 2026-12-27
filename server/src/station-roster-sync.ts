@@ -47,6 +47,7 @@ export async function sendBindingSnapshot(
       openQuestionId: snapshot.openQuestionId,
       readyForNextQuestion: snapshot.readyForNextQuestion,
       roundsComplete: snapshot.roundsComplete,
+      pauseReason: snapshot.pauseReason,
       players: snapshot.players,
       serverTime: new Date().toISOString(),
     });
