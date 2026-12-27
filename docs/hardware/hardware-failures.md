@@ -1,6 +1,6 @@
 # Hardware failure alerts
 
-**Status:** 🟡 in progress — steps 1–8 done
+**Status:** ✅ built (steps 1–9) — hardware checks pending ([`manual-tests.md` §10](../manual-tests.md#10-hardware-failure-alerts-badges-controllers))
 
 If a badge's NFC reader stops working, or a controller loses its badge,
 while a game is running, the game pauses itself and the referee sees why.
@@ -512,8 +512,7 @@ New `client/src/app/views/components/HardwareProblemDialog.tsx`, built on
     between the badge and the reader."
   - `nfc-missing`: "Purple's NFC reader wasn't found when the badge started.
     Check the cable, then restart the badge."
-  - `badge-lost`: "Purple's badge lost its connection to the controller.
-    The battery may be flat."
+  - `badge-lost`: "Purple's badge lost its connection to the controller."
   - `controller-lost`: "Controller *white* stopped reporting. It may be off or
     offline."
 - A recovered fault shows a green "Fixed" chip and stays in the list until
@@ -588,7 +587,7 @@ Each step is shippable on its own and keeps old firmware working.
 | 6 ✅ | **Fault rules + auto-pause**: `HardwareWatchService`, `onSlotStatusChanged`, grace-period warnings, `pause` on the game model, `game.hardware.changed`, `GET /games/:id/hardware`, 409 on Start / Resume; class and Leitner games | `server/src/games/`, `game-flow.controller.ts`, `models.ts` |
 | 7 ✅ | **Badge swap**: `POST /games/:id/badge-swaps`, `GET /games/:id/spare-badges`, `DELETE /games/:id/badges/:badgeName`, scores carried over by `replacesBadgeNames` | `hardware.controller.ts`, `player.repository.ts`, `game-data.repository.ts` |
 | 8 ✅ | **Referee modal**: `HardwareProblemDialog` with Swap badge / Remove player, spare picker, warning chip, orange / red player chips, paused banner reason | `GameRefereePanel.tsx`, `GamePlayView.tsx` |
-| 9 | **Docs**: update `real-time-game/next-steps.md` and the logging section in `rainbow-connection/python/emoji-os/project/multiplayer-mode.md` with the `HW:` message and new events | docs |
+| 9 ✅ | **Docs**: `real-time-game/next-steps.md` (Step 11), `real-time-game/game-modes.md` (Hardware problems, states 5a / 14a), `rainbow-connection/python/emoji-os/project/multiplayer-mode.md` (`HW:` message, heartbeat, events, logging), hardware checklist in `manual-tests.md` §10 | docs |
 
 ## 7. Tests
 
@@ -631,26 +630,9 @@ Client:
 - Swap badge lists only qualifying spares; a Leitner game offers no Remove
   player.
 
-Hardware (add to `docs/manual-tests.md`):
+Hardware: the checklist, with the log lines to look for, is in
+[`docs/manual-tests.md` §10](../manual-tests.md#10-hardware-failure-alerts-badges-controllers).
 
-- [ ] Boot a Pico with the RFID cable unplugged → badge card shows NFC
-      missing; Open for Joining with that badge bound → modal.
-- [ ] Start a game, unplug the RFID cable mid-round → game pauses within
-      ~6 s (2 probes × 3 s), modal names the badge, badge shows the
-      cross-out glyph.
-- [ ] Plug it back in → icon goes green within ~10 s, modal shows Fixed,
-      Resume works and the open round continues.
-- [ ] Pull a badge's battery mid-game → badge name turns orange at once,
-      game pauses after 5 s, name turns red, modal says the badge lost its
-      connection.
-- [ ] Walk a badge out of range and back within 5 s → orange, then back to
-      normal; the game never pauses.
-- [ ] With a fault open, Swap badge to a spare on another station → the
-      spare shows the paused game, Resume works, the player's next tap on
-      the spare scores for them.
-- [ ] Same in a Leitner solo game.
-- [ ] Power off the Zero mid-game → `controller-lost` within ~100 s.
-- [ ] An old Pico (no `HW:`) plays a full game with no false pauses.
 
 ## 8. Limitations
 

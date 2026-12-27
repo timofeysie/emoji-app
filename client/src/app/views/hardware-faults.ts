@@ -68,7 +68,7 @@ export function faultExplanation(fault: HardwareFault): string {
     case 'nfc-missing':
       return `${name}'s NFC reader wasn't found when the badge started. Check the cable, then restart the badge.`;
     case 'badge-lost':
-      return `${name}'s badge lost its connection to the controller. The battery may be flat.`;
+      return `${name}'s badge lost its connection to the controller.`;
     case 'controller-lost':
       return `Controller ${fault.stationName} stopped reporting. It may be off or offline.`;
   }
