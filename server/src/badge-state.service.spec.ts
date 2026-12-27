@@ -37,3 +37,27 @@ describe('BadgeStateService roster changes', () => {
     expect(listener).not.toHaveBeenCalled();
   });
 });
+
+describe('BadgeStateService NFC status', () => {
+  it('broadcasts nfcStatus and nfcError with status.changed', () => {
+    const service = new BadgeStateService();
+    const broadcast = jest.spyOn(service, 'broadcastDashboard');
+
+    service.recordStatus({ ...status(), nfcStatus: 'failed', nfcError: 'EIO' });
+
+    expect(broadcast).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'status.changed', nfcStatus: 'failed', nfcError: 'EIO' }),
+    );
+  });
+
+  it('leaves the fields off a post that has none', () => {
+    const service = new BadgeStateService();
+    const broadcast = jest.spyOn(service, 'broadcastDashboard');
+
+    service.recordStatus(status());
+
+    const event = broadcast.mock.calls[0][0] as Record<string, unknown>;
+    expect(event).not.toHaveProperty('nfcStatus');
+    expect(event).not.toHaveProperty('nfcError');
+  });
+});

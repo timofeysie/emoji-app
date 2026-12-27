@@ -5,6 +5,8 @@ import type { WebSocket, WebSocketServer } from 'ws';
 const MAX_EMOJI_HISTORY = 100;
 /** Same as the client's STALE_CONNECTED_MS: older status means the controller is offline. */
 const STATION_LIVE_MS = 90_000;
+/** Longest `nfcError` kept; the Zero cuts to the same length. */
+const NFC_ERROR_MAX = 40;
 
 export const clientTimestampHintSchema = z.string().datetime({ offset: true }).nullish();
 
@@ -15,6 +17,10 @@ export const deviceBleStatusSchema = z.enum([
   'connected',
   'disconnected',
 ]);
+
+/** Badge NFC reader health relayed from the Pico's `HW:` reports (hardware-failures.md). */
+export const nfcStatusSchema = z.enum(['ok', 'missing', 'failed', 'unknown']);
+export type NfcStatus = z.infer<typeof nfcStatusSchema>;
 
 export const statusBodySchema = z.object({
   controllerId: z.string().min(1),
@@ -33,6 +39,18 @@ export const statusBodySchema = z.object({
   picoVersion: z.string().optional(),
   /** Controller battery level 0–100 from INA219; absent when unavailable. */
   batteryLevel: z.number().int().min(0).max(100).nullable().optional(),
+  /**
+   * NFC reader health; absent (old Zero firmware) means `unknown`. A value we
+   * don't know reads as `unknown` rather than rejecting the post, so a newer
+   * Zero can never make a badge look offline.
+   */
+  nfcStatus: nfcStatusSchema.optional().catch('unknown'),
+  /** Errno name or `ver:0x..` when the reader is not ok, e.g. "EIO", "no-report". Cut to 40 chars; a non-string is dropped. */
+  nfcError: z
+    .string()
+    .transform((error) => error.slice(0, NFC_ERROR_MAX))
+    .optional()
+    .catch(undefined),
 });
 
 export const emojiBodySchema = z.object({
@@ -61,6 +79,8 @@ export type StatusDto = {
   controllerVersion?: string;
   picoVersion?: string;
   batteryLevel?: number | null;
+  nfcStatus?: NfcStatus;
+  nfcError?: string;
 };
 
 export type EmojiDto = {
@@ -90,6 +110,9 @@ export type StationBadgeDto = {
   badgeId: string | null;
   bleStatus: z.infer<typeof deviceBleStatusSchema>;
   picoVersion: string | null;
+  /** NFC reader health; `unknown` until a status carries one. */
+  nfcStatus: NfcStatus;
+  nfcError: string | null;
   /** Server UTC of the last status for this slot; null if never seen. */
   timestamp: string | null;
   emoji: EmojiDto | null;
@@ -329,6 +352,8 @@ export class BadgeStateService {
       ...(body.controllerVersion != null ? { controllerVersion: body.controllerVersion } : {}),
       ...(body.picoVersion != null ? { picoVersion: body.picoVersion } : {}),
       ...(body.batteryLevel != null ? { batteryLevel: body.batteryLevel } : {}),
+      ...(body.nfcStatus != null ? { nfcStatus: body.nfcStatus } : {}),
+      ...(body.nfcError != null && body.nfcError !== '' ? { nfcError: body.nfcError } : {}),
     };
 
     const badgeKey = getBadgeKey(
@@ -402,6 +427,8 @@ export class BadgeStateService {
           badgeId: knownOrNull(status?.badgeId),
           bleStatus,
           picoVersion: knownOrNull(status?.picoVersion),
+          nfcStatus: status?.nfcStatus ?? 'unknown',
+          nfcError: status?.nfcError ?? null,
           timestamp: status?.timestamp ?? null,
           emoji: bleStatus === 'connected' ? station.emoji : null,
         };

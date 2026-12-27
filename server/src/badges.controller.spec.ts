@@ -125,6 +125,53 @@ describe('BadgesController', () => {
     expect(controller.getBadges().badges).toHaveLength(3);
   });
 
+  it('carries NFC health on each slot, unknown when not reported', () => {
+    postStatus(
+      rosterStatus('white', 'connected', { badgeId: 'badge-aa', nfcStatus: 'failed', nfcError: 'EIO' }),
+    );
+    postStatus(rosterStatus('white-2', 'connected', { badgeId: 'badge-bb', nfcStatus: 'ok' }));
+    postStatus(rosterStatus('white-3', 'connected', { badgeId: 'badge-cc' }));
+
+    const [station] = controller.getBadges().stations;
+    expect(station.badges.map((b) => [b.badgeName, b.nfcStatus, b.nfcError])).toEqual([
+      ['white', 'failed', 'EIO'],
+      ['white-2', 'ok', null],
+      ['white-3', 'unknown', null],
+    ]);
+  });
+
+  it('clears an NFC fault on the next report', () => {
+    postStatus(rosterStatus('white', 'connected', { nfcStatus: 'failed', nfcError: 'no-report' }));
+    postStatus(rosterStatus('white', 'connected', { nfcStatus: 'ok' }));
+
+    const [station] = controller.getBadges().stations;
+    expect(station.badges[0]).toMatchObject({ nfcStatus: 'ok', nfcError: null });
+  });
+
+  it('reads an unknown NFC status as unknown and still accepts the post', () => {
+    const res = postStatus(rosterStatus('white', 'connected', { badgeId: 'badge-aa', nfcStatus: 'broken' }));
+    expect(res.statusCode).toBe(201);
+
+    const [station] = controller.getBadges().stations;
+    expect(station.badges[0]).toMatchObject({ bleStatus: 'connected', nfcStatus: 'unknown' });
+  });
+
+  it('cuts an over-long NFC error to 40 characters and drops a non-string one', () => {
+    expect(
+      postStatus(rosterStatus('white', 'connected', { nfcStatus: 'failed', nfcError: 'x'.repeat(60) }))
+        .statusCode,
+    ).toBe(201);
+    expect(controller.getBadges().stations[0].badges[0].nfcError).toBe('x'.repeat(40));
+
+    expect(
+      postStatus(rosterStatus('white', 'connected', { nfcStatus: 'failed', nfcError: 5 })).statusCode,
+    ).toBe(201);
+    expect(controller.getBadges().stations[0].badges[0]).toMatchObject({
+      nfcStatus: 'failed',
+      nfcError: null,
+    });
+  });
+
   it('shows the station emoji on connected slots only', () => {
     postStatus(rosterStatus('white', 'connected', { badgeId: 'badge-aa' }));
     postEmoji({

@@ -1,6 +1,6 @@
 # Hardware failure alerts
 
-**Status:** 🟡 in progress — steps 1–2 done
+**Status:** 🟡 in progress — steps 1–4 done
 
 If a badge's NFC reader stops working, or a controller loses its badge,
 while a game is running, the game pauses itself and the referee sees why.
@@ -171,7 +171,15 @@ Bump the Pico `VERSION`.
    `HW:` before hasn't sent one for `HW_STALE_S = 15` s, post
    `nfcStatus: "failed", nfcError: "no-report"`. The BLE IRQ can keep
    answering while the Pico main loop is stuck, so the link alone can't tell
-   us this.
+   us this. The next report clears it. The end-of-game animations hold the
+   Pico main loop for up to ~10 s, so the Pico sends a report just before
+   playing one.
+
+   A link's health goes back to `unknown` on every connect and disconnect,
+   so a dropped badge is reported by `bleStatus`, never by `no-report`.
+   `HW:` reports are logged as `[HW]` lines on a change only, and the
+   `[STATUS]` line shows `nfc=`. The server's status schema drops unknown
+   fields, so the new fields are safe before step 4.
 4. **Badge loss** is already posted as `disconnected`. No change, except to
    post it **once, immediately** (it already does via `_on_pico_disconnect`).
 5. **Handle `game.paused` / `game.resumed`** in `_ws_handle_event`: set
@@ -198,12 +206,15 @@ Bump the Zero `VERSION`.
 export const nfcStatusSchema = z.enum(['ok', 'missing', 'failed', 'unknown']);
 
 // statusBodySchema
-nfcStatus: nfcStatusSchema.optional(),
-nfcError: z.string().max(40).optional(),
+nfcStatus: nfcStatusSchema.optional().catch('unknown'),
+nfcError: z.string().transform((e) => e.slice(0, 40)).optional().catch(undefined),
 ```
 
 Carry both through `StatusDto`, `StationBadgeDto` and the `status.changed`
-broadcast. Missing means `unknown`.
+broadcast. Missing means `unknown`. A bad value never rejects the post (that
+would make the badge look offline): an unknown `nfcStatus` reads as
+`unknown`, an over-long `nfcError` is cut to 40 characters, and a non-string
+one is dropped.
 
 ### 4.2 Fault rules
 
@@ -487,8 +498,8 @@ Each step is shippable on its own and keeps old firmware working.
 | --- | --- | --- |
 | 1 ✅ | **Paused means paused**: `game.paused` / `game.resumed` events, `submitGuess` rejects unless `active`, Zero + Pico handle `paused`, no new question on resume | `game-flow.controller.ts`, `game-data.repository.ts`, `emoji-os-zero.py`, `emoji-os-pico.py` |
 | 2 ✅ | **Pico NFC health**: probe, re-init, `HW:` reports, error spam removed, cross-out glyph | `emoji-os-pico.py` |
-| 3 | **Zero relays health**: parse `HW:`, `nfcStatus` / `nfcError` in status posts, immediate post on change, frozen-Pico watchdog | `emoji-os-zero.py` |
-| 4 | **Server status**: schema + DTOs + broadcast | `badge-state.service.ts` |
+| 3 ✅ | **Zero relays health**: parse `HW:`, `nfcStatus` / `nfcError` in status posts, immediate post on change, frozen-Pico watchdog | `emoji-os-zero.py` |
+| 4 ✅ | **Server status**: schema + DTOs + broadcast | `badge-state.service.ts` |
 | 5 | **Badge card NFC icon**: replace status text, orange / red badge name, extract reusable card | `BadgesView.tsx`, `badge-stations.ts` |
 | 6 | **Fault rules + auto-pause**: `HardwareWatchService`, `onSlotStatusChanged`, grace-period warnings, `pause` on the game model, `game.hardware.changed`, `GET /games/:id/hardware`, 409 on Start / Resume; class and Leitner games | `server/src/games/`, `game-flow.controller.ts`, `models.ts` |
 | 7 | **Badge swap**: `POST /games/:id/badge-swaps`, `GET /games/:id/spare-badges`, scores grouped by player | `game-flow.controller.ts`, `player.repository.ts`, `game-data.repository.ts` |
