@@ -1,5 +1,12 @@
 import { ClientSession } from 'mongoose';
-import { GameDataRepository, GameNotActiveError, mergePauseFaults, type HardwareFault } from './game-data.repository';
+import {
+  AlreadyAnsweredError,
+  BadgeNotInGameError,
+  GameDataRepository,
+  GameNotActiveError,
+  mergePauseFaults,
+  type HardwareFault,
+} from './game-data.repository';
 import { MongoService } from './mongo.service';
 
 type LeanQuery<T> = { lean: jest.Mock<Promise<T>, []> };
@@ -55,6 +62,7 @@ describe('GameDataRepository', () => {
     Guess: {
       create: jest.fn(),
       find: jest.fn(),
+      exists: jest.fn(),
       deleteMany: jest.fn(),
     },
     PairBinding: {
@@ -63,6 +71,7 @@ describe('GameDataRepository', () => {
       updateOne: jest.fn(),
       updateMany: jest.fn(),
       deleteMany: jest.fn(),
+      deleteOne: jest.fn(),
     },
     GameNfcCardGroupAssignment: {
       findOne: jest.fn(),
@@ -348,6 +357,7 @@ describe('GameDataRepository', () => {
     models.Guess.create.mockResolvedValue([
       { _id: { toString: () => '507f1f77bcf86cd799439023' } },
     ]);
+    models.PairBinding.findOne.mockReturnValue(createLeanQuery(null));
 
     await repository.submitGuess({
       gameId: '507f1f77bcf86cd799439024',
@@ -357,7 +367,12 @@ describe('GameDataRepository', () => {
       slotLabel: 'A',
     });
 
-    expect(models.PairBinding.findOne).not.toHaveBeenCalled();
+    // Only the swap check (replacesBadgeNames), never the badge-on-station check.
+    expect(models.PairBinding.findOne).not.toHaveBeenCalledWith(
+      expect.objectContaining({ stationName: expect.anything() }),
+      undefined,
+      expect.anything(),
+    );
     expect(models.Guess.create).toHaveBeenCalledWith(
       [expect.objectContaining({ pairName: 'white', stationName: 'white' })],
       expect.anything(),
@@ -422,7 +437,7 @@ describe('GameDataRepository', () => {
     ).resolves.toBe(true);
     expect(models.PairBinding.find).toHaveBeenCalledWith(
       expect.objectContaining({ joined: true }),
-      { pairName: 1 },
+      { pairName: 1, replacesBadgeNames: 1 },
     );
   });
 
@@ -528,6 +543,145 @@ describe('GameDataRepository', () => {
       { pairName: 'power-cable', stationName: 'power-cable', badgeName: 'power-cable', correct: 0, total: 2 },
     ]);
     expect(result.results.map((r) => r.badgeName)).toEqual(['power-cable', 'black']);
+  });
+
+  describe('badge swap (docs/hardware/hardware-failures.md 4.6)', () => {
+    const gameId = '507f1f77bcf86cd799439024';
+    const correctId = { toString: () => '507f1f77bcf86cd799439030' };
+    const wrongId = { toString: () => '507f1f77bcf86cd799439031' };
+
+    it("keeps a swapped player's score: guesses on the broken badge count for the spare", async () => {
+      models.Game.findById.mockReturnValue(createLeanQuery({}));
+      models.Question.countDocuments.mockResolvedValue(3);
+      models.Guess.find.mockReturnValue(
+        createLeanQuery([
+          { pairName: 'purple', stationName: 'white', answerOptionId: correctId },
+          { pairName: 'purple', stationName: 'white', answerOptionId: wrongId },
+          { pairName: 'spare-1', stationName: 'black', answerOptionId: correctId },
+          { pairName: 'green', stationName: 'white', answerOptionId: correctId },
+        ]),
+      );
+      models.AnswerOption.find.mockReturnValue(createLeanQuery([{ _id: correctId, isCorrect: true }]));
+      models.PairBinding.find.mockReturnValue(
+        createLeanQuery([
+          { pairName: 'spare-1', stationName: 'black', replacesBadgeNames: ['purple'] },
+          { pairName: 'green', stationName: 'white' },
+          // Put back by a roster sync: not a second player.
+          { pairName: 'purple', stationName: 'white' },
+        ]),
+      );
+
+      const { scores } = await repository.getGameScores(gameId);
+
+      expect(scores).toEqual([
+        { pairName: 'spare-1', stationName: 'black', badgeName: 'spare-1', correct: 2, total: 3 },
+        { pairName: 'green', stationName: 'white', badgeName: 'green', correct: 1, total: 3 },
+      ]);
+    });
+
+    it('counts an answer on the broken badge as the spare having answered the round', async () => {
+      models.PairBinding.find.mockReturnValue(
+        createLeanQuery([{ pairName: 'spare-1', joined: true, replacesBadgeNames: ['purple'] }]),
+      );
+      models.Guess.find.mockReturnValue(createLeanQuery([{ pairName: 'purple' }]));
+
+      await expect(repository.haveAllJoinedPlayersGuessed(gameId, '507f1f77bcf86cd799439025')).resolves.toBe(true);
+      expect(models.Guess.find).toHaveBeenCalledWith(
+        expect.objectContaining({ pairName: { $in: ['spare-1', 'purple'] } }),
+        { pairName: 1 },
+      );
+    });
+
+    it('refuses a second answer for the round from the spare', async () => {
+      models.Game.findById.mockReturnValue(createLeanQuery({ _id: 'g1', title: 'Demo Night', state: 'active' }));
+      models.Question.findOne.mockReturnValue(createLeanQuery({ _id: 'q1', state: 'open', gameId: 'g1' }));
+      models.GameNfcCardGroupAssignment.findOne.mockReturnValue(createLeanQuery(null));
+      models.AnswerOption.findOne.mockReturnValue(createLeanQuery({ _id: correctId, slotLabel: 'A', isCorrect: true }));
+      models.PairBinding.findOne.mockReturnValue(createLeanQuery({ replacesBadgeNames: ['purple'] }));
+      models.Guess.exists.mockReturnValue({ session: jest.fn().mockResolvedValue({ _id: 'guess-1' }) });
+
+      await expect(
+        repository.submitGuess({
+          gameId,
+          questionId: '507f1f77bcf86cd799439025',
+          pairName: 'spare-1',
+          cardUid: '5B:6F:B8:08',
+          slotLabel: 'A',
+        }),
+      ).rejects.toThrow(AlreadyAnsweredError);
+      expect(models.Guess.create).not.toHaveBeenCalled();
+    });
+
+    it("gives the spare the broken badge's place and removes the broken badge", async () => {
+      models.PairBinding.findOne.mockReturnValue(
+        createLeanQuery({
+          _id: 'b1',
+          pairName: 'spare-0',
+          stationName: 'white',
+          joined: true,
+          readyForNextQuestion: true,
+          replacesBadgeNames: ['purple'],
+        }),
+      );
+
+      const result = await repository.swapBadge({
+        gameId,
+        fromBadgeName: 'spare-0',
+        toBadgeName: 'spare-1',
+        toStationName: 'black',
+      });
+
+      expect(result).toEqual({ fromStationName: 'white' });
+      expect(models.PairBinding.updateOne).toHaveBeenCalledWith(
+        { pairName: 'spare-1' },
+        {
+          $set: expect.objectContaining({
+            stationName: 'black',
+            joined: true,
+            readyForNextQuestion: true,
+            replacesBadgeNames: ['purple', 'spare-0'],
+          }),
+          $setOnInsert: { pairName: 'spare-1' },
+        },
+        expect.objectContaining({ upsert: true }),
+      );
+      expect(models.PairBinding.deleteOne).toHaveBeenCalledWith({ _id: 'b1' }, expect.anything());
+    });
+
+    it('refuses to swap a badge that is not in the game', async () => {
+      models.PairBinding.findOne.mockReturnValue(createLeanQuery(null));
+
+      await expect(
+        repository.swapBadge({ gameId, fromBadgeName: 'purple', toBadgeName: 'spare-1', toStationName: 'black' }),
+      ).rejects.toThrow(BadgeNotInGameError);
+      expect(models.PairBinding.updateOne).not.toHaveBeenCalled();
+    });
+
+    it('marks open faults on the badge as swapped in the paused game', async () => {
+      models.Game.findById.mockReturnValue(
+        createLeanQuery({
+          _id: 'g1',
+          state: 'paused',
+          pause: {
+            reason: 'hardware',
+            at: new Date('2026-12-27T09:00:01Z'),
+            faults: [
+              { kind: 'nfc-failed', stationName: 'white', badgeName: 'purple', detectedAt: new Date('2026-12-27T09:00:00Z') },
+            ],
+          },
+        }),
+      );
+
+      const pause = await repository.resolvePauseFaults(gameId, 'purple', 'swap', 'spare-1');
+
+      expect(pause?.faults).toEqual([
+        expect.objectContaining({ badgeName: 'purple', resolvedBy: 'swap', swappedTo: 'spare-1', recoveredAt: null }),
+      ]);
+      expect(models.Game.updateOne).toHaveBeenCalledWith(
+        { _id: 'g1', state: 'paused' },
+        { $set: { 'pause.faults': [expect.objectContaining({ resolvedBy: 'swap', swappedTo: 'spare-1' })] } },
+      );
+    });
   });
 
   describe('syncStationRoster', () => {

@@ -222,6 +222,16 @@ export class PlayerRepository {
   }
 
   /** End the badge's active binding. Returns false when it had none. */
+  /** The player bound to this badge in the game now, or null. */
+  async findActivePlayerId(gameId: string, badgeName: string): Promise<string | null> {
+    const { PlayerBinding } = this.mongoService.getModels();
+    const active = await PlayerBinding.findOne(
+      { gameId: asObjectId(gameId), badgeName, unassignedAt: null },
+      { playerId: 1 },
+    ).lean();
+    return active ? (active.playerId as Types.ObjectId).toString() : null;
+  }
+
   async unbindPlayer(input: { gameId: string; badgeName: string }): Promise<boolean> {
     const { PlayerBinding } = this.mongoService.getModels();
     const result = await PlayerBinding.updateOne(

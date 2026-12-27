@@ -40,6 +40,15 @@ function badgeKey(stationName: string, badgeName: string): string {
   return `${stationName}|${badgeName}`;
 }
 
+/**
+ * The badges whose faults count: in the lobby every bound badge (the referee
+ * fixes them before anyone joins); once playing only badges that joined, so a
+ * slot that never joined never pauses the game.
+ */
+export function badgesThatCount(state: string, badges: BoundBadge[]): BoundBadge[] {
+  return state === 'lobby' ? badges : badges.filter((badge) => badge.joined);
+}
+
 function log(message: string): void {
   console.log(`[HW] server | ${message}`);
 }
@@ -142,10 +151,16 @@ export class HardwareWatchService implements OnModuleInit, OnModuleDestroy {
     this.acknowledged.set(gameId, new Set(faults.map(hardwareFaultKey)));
   }
 
-  /** Live faults and warnings for one game's bound badges (GET /games/:id/hardware, Start / Resume). */
-  async getGameHardware(gameId: string): Promise<GameHardware> {
-    const badges = await this.gameDataRepository.getBoundBadges(gameId);
-    return this.hardwareOf(badges, Date.now());
+  /**
+   * Live faults and warnings for one game's badges that count
+   * (`badgesThatCount`). `playing: true` counts as a game being played
+   * whatever its state: Start and Resume check only badges that joined.
+   */
+  async getGameHardware(gameId: string, options: { playing?: boolean } = {}): Promise<GameHardware> {
+    const game = await this.gameDataRepository.getWatchedGame(gameId);
+    if (!game) return { faults: [], warnings: [] };
+    const state = options.playing ? 'active' : game.state;
+    return this.hardwareOf(badgesThatCount(state, game.badges), Date.now());
   }
 
   /** One pass over every watched game; passes run one at a time. */
@@ -162,7 +177,7 @@ export class HardwareWatchService implements OnModuleInit, OnModuleDestroy {
     const now = Date.now();
     const liveFaultKeys = new Set<string>();
     for (const game of games) {
-      const hardware = this.hardwareOf(game.badges, now);
+      const hardware = this.hardwareOf(badgesThatCount(game.state, game.badges), now);
       for (const fault of hardware.faults) liveFaultKeys.add(hardwareFaultKey(fault));
       await this.evaluateGame(game, hardware);
     }

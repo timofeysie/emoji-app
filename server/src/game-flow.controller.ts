@@ -4,6 +4,7 @@ import { z, ZodError } from 'zod';
 import {
   cardSlotProblem,
   GameDataRepository,
+  AlreadyAnsweredError,
   GameNotActiveError,
   type HardwareFault,
 } from './persistence/game-data.repository';
@@ -537,7 +538,7 @@ export class GameFlowController {
         }
         // Start / Resume with a broken bound badge: the referee decides (hardware-failures.md 4.5).
         const hardwareFaults = this.hardwareWatch
-          ? (await this.hardwareWatch.getGameHardware(gameId)).faults
+          ? (await this.hardwareWatch.getGameHardware(gameId, { playing: true })).faults
           : [];
         if (hardwareFaults.length > 0) {
           if (!ignoreHardware) {
@@ -968,7 +969,7 @@ export class GameFlowController {
         serverTime: new Date().toISOString(),
       });
     } catch (error) {
-      const status = error instanceof GameNotActiveError ? 409 : 400;
+      const status = error instanceof GameNotActiveError || error instanceof AlreadyAnsweredError ? 409 : 400;
       const { gameId, questionId, pairName, badgeName, cardUid, slotLabel } = result.data;
       console.log(
         `[GAME] server | guess_rejected | HTTP ${status} gameId=${gameId} questionId=${questionId} ` +

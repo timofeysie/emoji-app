@@ -22,6 +22,39 @@ export function broadcastBindingsChanged(
   });
 }
 
+/**
+ * Send a station the `controller.welcome` snapshot its Zero applies on
+ * reconnect (GET /api/pairs/:pairName): game, state, open round and each
+ * badge's join. Never throws: a Zero that misses it fetches it on reconnect.
+ */
+export async function sendBindingSnapshot(
+  gameDataRepository: GameDataRepository,
+  badgeStateService: BadgeStateService,
+  pairName: string,
+  logger: Pick<Logger, 'warn'>,
+): Promise<void> {
+  try {
+    const snapshot = await gameDataRepository.getBinding(pairName);
+    if (!snapshot) {
+      return;
+    }
+    badgeStateService.sendToPairNames([snapshot.stationName], {
+      type: 'controller.welcome',
+      pairName: snapshot.stationName,
+      gameId: snapshot.gameId,
+      state: snapshot.state,
+      joined: snapshot.joined,
+      openQuestionId: snapshot.openQuestionId,
+      readyForNextQuestion: snapshot.readyForNextQuestion,
+      roundsComplete: snapshot.roundsComplete,
+      players: snapshot.players,
+      serverTime: new Date().toISOString(),
+    });
+  } catch (error) {
+    logger.warn(`Could not send binding snapshot to '${pairName}': ${String(error)}`);
+  }
+}
+
 /** Log a roster sync and broadcast it when bindings changed. */
 export function reportRosterChange(
   badgeStateService: BadgeStateService,

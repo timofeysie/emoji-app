@@ -10,6 +10,7 @@ import { BookRepository } from './persistence/book.repository';
 import { YallaLibraryService } from './yalla/yalla-library.service';
 import { ContentDraftRepository } from './persistence/content-draft.repository';
 import { BadgesController } from './badges.controller';
+import { HardwareController } from './hardware.controller';
 import { BadgeStateService } from './badge-state.service';
 import { MongoService } from './persistence/mongo.service';
 import { GameDataRepository } from './persistence/game-data.repository';
@@ -45,6 +46,7 @@ import { UserRepository } from './persistence/user.repository';
     LibraryController,
     BadgesController,
     GameFlowController,
+    HardwareController,
     NfcCardsController,
     VersionController,
     PairBindingsController,

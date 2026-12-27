@@ -13,12 +13,12 @@ describe('HardwareWatchService', () => {
   const autoPause = jest.fn<Promise<void>, [string, HardwareFault[]]>();
   const repository = {
     listWatchedGames: jest.fn(async () => games.map((game) => ({ ...game, badges: [...game.badges] }))),
-    getBoundBadges: jest.fn(async (gameId: string) => games.find((game) => game.gameId === gameId)?.badges ?? []),
+    getWatchedGame: jest.fn(async (gameId: string) => games.find((game) => game.gameId === gameId) ?? null),
     updatePauseFaults: jest.fn(async () => null),
   };
 
-  function game(state: WatchedGame['state'], gameId = GAME_ID, badgeNames = ['purple']): WatchedGame {
-    return { gameId, state, badges: badgeNames.map((badgeName) => ({ stationName: 'white', badgeName })) };
+  function game(state: WatchedGame['state'], gameId = GAME_ID, badgeNames = ['purple'], joined = true): WatchedGame {
+    return { gameId, state, badges: badgeNames.map((badgeName) => ({ stationName: 'white', badgeName, joined })) };
   }
 
   function post(badgeName: string, bleStatus: 'connected' | 'disconnected' | 'scanning', extra: Record<string, unknown> = {}) {
@@ -92,6 +92,22 @@ describe('HardwareWatchService', () => {
 
     expect(autoPause).not.toHaveBeenCalled();
     expect(hardwareEvents()).toEqual([]);
+  });
+
+  it('ignores a bound slot that never joined once the game is playing, but shows it in the lobby', async () => {
+    games = [game('active', GAME_ID, ['purple'], false)];
+    post('purple', 'connected', { nfcStatus: 'failed' });
+    await watch.refresh();
+    expect(autoPause).not.toHaveBeenCalled();
+    expect(hardwareEvents()).toEqual([]);
+
+    games = [game('lobby', GAME_ID, ['purple'], false)];
+    await watch.refresh();
+    expect(hardwareEvents()).toEqual([
+      expect.objectContaining({ faults: [expect.objectContaining({ badgeName: 'purple' })] }),
+    ]);
+    // Start checks only the badges that will play.
+    expect((await watch.getGameHardware(GAME_ID, { playing: true })).faults).toEqual([]);
   });
 
   it('never treats an unknown or missing NFC status as a fault', async () => {

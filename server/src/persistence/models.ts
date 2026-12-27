@@ -127,6 +127,8 @@ const pauseFaultSchema = new Schema(
     detectedAt: { type: Date, required: true },
     recoveredAt: { type: Date, default: null },
     resolvedBy: { type: String, enum: faultResolutionValues },
+    /** With `resolvedBy: 'swap'`: the spare badge the player moved to. */
+    swappedTo: { type: String },
   },
   { _id: false },
 );
@@ -409,6 +411,11 @@ const pairBindingSchema = new Schema(
     controllerId: { type: String },
     joined: { type: Boolean, required: true, default: false },
     readyForNextQuestion: { type: Boolean, default: null },
+    /**
+     * Badges this one took over in this game by a badge swap (hardware-failures.md 4.6),
+     * oldest first: their guesses count as this badge's, so the player's score carries on.
+     */
+    replacesBadgeNames: { type: [String], default: undefined },
     updatedAt: { type: Date, default: () => new Date() },
   },
   { collection: 'pairBindings' },

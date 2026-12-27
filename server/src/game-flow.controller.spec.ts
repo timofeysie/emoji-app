@@ -1232,7 +1232,7 @@ describe('GameFlowController', () => {
         autoAdvance,
         revealSeconds: 5,
         state: 'active' as const,
-        createdAt: new Date().toISOString(),
+        createdAt: '2026-12-27T09:00:00.000Z',
         startedAt: null,
         endedAt: null,
         pause: null,

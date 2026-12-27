@@ -257,6 +257,8 @@ export type HardwareFault = {
 export type PauseFault = HardwareFault & {
   recoveredAt: string | null;
   resolvedBy?: FaultResolution;
+  /** With `resolvedBy: 'swap'`: the spare badge the player moved to. */
+  swappedTo?: string;
 };
 
 export type GamePause = {
@@ -266,7 +268,7 @@ export type GamePause = {
 };
 
 /** A bound badge, as the hardware watch sees it. */
-export type BoundBadge = { stationName: string; badgeName: string };
+export type BoundBadge = { stationName: string; badgeName: string; joined: boolean };
 
 /** A game the hardware watch looks after: in the lobby, being played or paused. */
 export type WatchedGame = {
@@ -326,6 +328,7 @@ type StoredPause = {
     detectedAt: Date;
     recoveredAt?: Date | null;
     resolvedBy?: string | null;
+    swappedTo?: string | null;
   }>;
 } | null | undefined;
 
@@ -342,6 +345,7 @@ function pauseFromStored(pause: StoredPause): GamePause | null {
       detectedAt: fault.detectedAt.toISOString(),
       recoveredAt: fault.recoveredAt ? fault.recoveredAt.toISOString() : null,
       ...(fault.resolvedBy ? { resolvedBy: fault.resolvedBy as FaultResolution } : {}),
+      ...(fault.swappedTo ? { swappedTo: fault.swappedTo } : {}),
     })),
   };
 }
@@ -355,6 +359,7 @@ function pauseFaultToStored(fault: PauseFault) {
     detectedAt: new Date(fault.detectedAt),
     recoveredAt: fault.recoveredAt ? new Date(fault.recoveredAt) : null,
     ...(fault.resolvedBy ? { resolvedBy: fault.resolvedBy } : {}),
+    ...(fault.swappedTo ? { swappedTo: fault.swappedTo } : {}),
   };
 }
 
@@ -456,6 +461,41 @@ function stationOf(row: { pairName?: string | null; stationName?: string | null 
 /** Bindings owned by a station, including legacy rows keyed only by `pairName`. */
 function stationFilter(stationName: string): Record<string, unknown> {
   return { $or: [{ stationName }, { stationName: null, pairName: stationName }] };
+}
+
+function toBoundBadge(binding: { pairName: string; stationName?: string | null; joined?: boolean | null }): BoundBadge {
+  return { stationName: stationOf(binding), badgeName: binding.pairName, joined: binding.joined === true };
+}
+
+/** Thrown when a badge isn't bound to the game; controllers map it to 404. */
+export class BadgeNotInGameError extends Error {}
+
+/** Thrown when a swapped player already answered this round on the old badge. */
+export class AlreadyAnsweredError extends Error {}
+
+type AliasBinding = { pairName: string; stationName?: string | null; replacesBadgeNames?: string[] | null };
+
+/**
+ * After a badge swap the spare's binding lists the badges it replaced: their
+ * guesses count as the spare's, and a replaced badge still bound (e.g. put
+ * back by a roster sync) is not a second player.
+ */
+function withBadgeAliases<B extends AliasBinding, G extends { pairName?: string | null; stationName?: string | null }>(
+  bindings: B[],
+  guesses: G[],
+): { bindings: B[]; guesses: G[] } {
+  const current = new Map<string, B>();
+  for (const binding of bindings) {
+    for (const replaced of binding.replacesBadgeNames ?? []) current.set(replaced, binding);
+  }
+  if (current.size === 0) return { bindings, guesses };
+  return {
+    bindings: bindings.filter((binding) => !current.has(binding.pairName)),
+    guesses: guesses.map((guess) => {
+      const binding = guess.pairName ? current.get(guess.pairName) : undefined;
+      return binding ? { ...guess, pairName: binding.pairName, stationName: stationOf(binding) } : guess;
+    }),
+  };
 }
 
 /**
@@ -1070,6 +1110,26 @@ export class GameDataRepository {
         };
       }
 
+      // A swapped player who answered this round on the broken badge has answered.
+      if (player) {
+        const binding = await PairBinding.findOne(
+          { gameId: asObjectId(input.gameId), pairName: player },
+          { replacesBadgeNames: 1 },
+          { session },
+        ).lean();
+        const replaced = binding?.replacesBadgeNames ?? [];
+        if (
+          replaced.length > 0 &&
+          (await Guess.exists({
+            gameId: asObjectId(input.gameId),
+            questionId: asObjectId(input.questionId),
+            pairName: { $in: replaced },
+          }).session(session ?? null))
+        ) {
+          throw new AlreadyAnsweredError('This player already answered this round on their previous badge.');
+        }
+      }
+
       const guess = await Guess.create(
         [
           {
@@ -1208,7 +1268,8 @@ export class GameDataRepository {
       ready:     ['lobby'],
       lobby:     ['active', 'cancelled'],
       active:    ['paused', 'completed', 'cancelled'],
-      paused:    ['active', 'cancelled'],
+      // End Game from the hardware problem dialog scores and exports like from `active`.
+      paused:    ['active', 'completed', 'cancelled'],
       completed: ['ready'],
       cancelled: ['ready'],
     };
@@ -1303,6 +1364,8 @@ export class GameDataRepository {
               updatedAt: new Date(),
               ...(input.controllerId ? { controllerId: input.controllerId } : {}),
             },
+            // A swap in an earlier game doesn't carry over.
+            $unset: { replacesBadgeNames: '' },
             $setOnInsert: { pairName: badgeName },
           },
           { upsert: true },
@@ -1375,6 +1438,8 @@ export class GameDataRepository {
                 updatedAt: new Date(),
                 ...(controllerId ? { controllerId } : {}),
               },
+              // A swap in an earlier game doesn't carry over.
+              $unset: { replacesBadgeNames: '' },
               $setOnInsert: { pairName: badgeName },
             },
             { upsert: true },
@@ -1560,18 +1625,24 @@ export class GameDataRepository {
     if (games.length === 0) return [];
     const bindings = await PairBinding.find(
       { gameId: { $in: games.map((game) => game._id) } },
-      { gameId: 1, pairName: 1, stationName: 1 },
+      { gameId: 1, pairName: 1, stationName: 1, joined: 1 },
     ).lean();
     return games.map((game) => {
       const gameId = String(game._id);
       return {
         gameId,
         state: game.state as WatchedGame['state'],
-        badges: bindings
-          .filter((binding) => String(binding.gameId) === gameId)
-          .map((binding) => ({ stationName: stationOf(binding), badgeName: binding.pairName })),
+        badges: bindings.filter((binding) => String(binding.gameId) === gameId).map(toBoundBadge),
       };
     });
+  }
+
+  /** One game's state and bound badges, whatever its state; null when it doesn't exist. */
+  async getWatchedGame(gameId: string): Promise<{ gameId: string; state: GameState; badges: BoundBadge[] } | null> {
+    const { Game } = this.mongoService.getModels();
+    const game = await Game.findById(asObjectId(gameId), { state: 1 }).lean();
+    if (!game) return null;
+    return { gameId, state: game.state as GameState, badges: await this.getBoundBadges(gameId) };
   }
 
   /** Badges bound to one game, with their station. */
@@ -1579,9 +1650,114 @@ export class GameDataRepository {
     const { PairBinding } = this.mongoService.getModels();
     const bindings = await PairBinding.find(
       { gameId: asObjectId(gameId) },
-      { pairName: 1, stationName: 1 },
+      { pairName: 1, stationName: 1, joined: 1 },
     ).lean();
-    return bindings.map((binding) => ({ stationName: stationOf(binding), badgeName: binding.pairName }));
+    return bindings.map(toBoundBadge);
+  }
+
+  /**
+   * Where each badge is bound: its game, that game's state and whether it
+   * joined. Badges bound to no game are left out (spare-badge check).
+   */
+  async getBadgeGameBindings(
+    badgeNames: string[],
+  ): Promise<Map<string, { gameId: string; gameState: GameState | null; joined: boolean }>> {
+    const { PairBinding, Game } = this.mongoService.getModels();
+    const result = new Map<string, { gameId: string; gameState: GameState | null; joined: boolean }>();
+    if (badgeNames.length === 0) return result;
+    const bindings = await PairBinding.find(
+      { pairName: { $in: badgeNames }, gameId: { $ne: null } },
+      { pairName: 1, gameId: 1, joined: 1 },
+    ).lean();
+    const gameIds = [...new Set(bindings.map((binding) => String(binding.gameId)))];
+    const games = gameIds.length
+      ? await Game.find({ _id: { $in: gameIds.map((id) => asObjectId(id)) } }, { state: 1 }).lean()
+      : [];
+    const stateById = new Map(games.map((game) => [String(game._id), game.state as GameState]));
+    for (const binding of bindings) {
+      const gameId = String(binding.gameId);
+      result.set(binding.pairName, {
+        gameId,
+        gameState: stateById.get(gameId) ?? null,
+        joined: binding.joined === true,
+      });
+    }
+    return result;
+  }
+
+  /**
+   * Move a player from a broken badge to a spare (hardware-failures.md 4.6):
+   * the spare takes the broken badge's place (joined, readiness, and its
+   * guesses through `replacesBadgeNames`), and the broken badge leaves the
+   * game so its faults no longer count. The caller checks the spare first
+   * and moves the player binding.
+   */
+  async swapBadge(input: {
+    gameId: string;
+    fromBadgeName: string;
+    toBadgeName: string;
+    toStationName: string;
+  }): Promise<{ fromStationName: string }> {
+    const { PairBinding } = this.mongoService.getModels();
+    const gid = asObjectId(input.gameId);
+    return this.withOptionalTransaction(async (session) => {
+      const from = await PairBinding.findOne({ gameId: gid, pairName: input.fromBadgeName }, undefined, { session }).lean();
+      if (!from) {
+        throw new BadgeNotInGameError(`Badge '${input.fromBadgeName}' is not bound to this game.`);
+      }
+      const replaces = [
+        ...new Set([...(from.replacesBadgeNames ?? []), input.fromBadgeName]),
+      ].filter((name) => name !== input.toBadgeName);
+      await PairBinding.updateOne(
+        { pairName: input.toBadgeName },
+        {
+          $set: {
+            stationName: input.toStationName,
+            gameId: gid,
+            joined: from.joined === true,
+            readyForNextQuestion: from.readyForNextQuestion ?? null,
+            replacesBadgeNames: replaces,
+            updatedAt: new Date(),
+          },
+          $setOnInsert: { pairName: input.toBadgeName },
+        },
+        { upsert: true, session },
+      );
+      await PairBinding.deleteOne({ _id: from._id }, { session });
+      return { fromStationName: stationOf(from) };
+    });
+  }
+
+  /** Remove one badge (its player) from a game; its guesses stay (hardware-failures.md 5.2). */
+  async removeBadge(gameId: string, badgeName: string): Promise<{ stationName: string } | null> {
+    const { PairBinding } = this.mongoService.getModels();
+    const binding = await PairBinding.findOne({ gameId: asObjectId(gameId), pairName: badgeName }).lean();
+    if (!binding) return null;
+    await PairBinding.deleteOne({ _id: binding._id });
+    return { stationName: stationOf(binding) };
+  }
+
+  /** Mark a paused game's open faults on this badge as dealt with (swap or removal). */
+  async resolvePauseFaults(
+    gameId: string,
+    badgeName: string,
+    resolvedBy: FaultResolution,
+    swappedTo?: string,
+  ): Promise<GamePause | null> {
+    const { Game } = this.mongoService.getModels();
+    const game = await Game.findById(asObjectId(gameId), { state: 1, pause: 1 }).lean();
+    const pause = game?.state === 'paused' ? pauseFromStored(game.pause as StoredPause) : null;
+    if (!game || !pause) return null;
+    const faults = pause.faults.map((fault) =>
+      fault.badgeName === badgeName && !fault.resolvedBy
+        ? { ...fault, resolvedBy, ...(swappedTo ? { swappedTo } : {}) }
+        : fault,
+    );
+    await Game.updateOne(
+      { _id: game._id, state: 'paused' },
+      { $set: { 'pause.faults': faults.map(pauseFaultToStored) } },
+    );
+    return { ...pause, faults };
   }
 
   /**
@@ -1645,10 +1821,11 @@ export class GameDataRepository {
     questionId: string,
   ): Promise<{ joined: string[]; answered: string[]; notJoined: string[] }> {
     const { PairBinding, Guess } = this.mongoService.getModels();
-    const [bindings, guesses] = await Promise.all([
-      PairBinding.find({ gameId: asObjectId(gameId) }, { pairName: 1, joined: 1 }).lean(),
+    const [allBindings, allGuesses] = await Promise.all([
+      PairBinding.find({ gameId: asObjectId(gameId) }, { pairName: 1, joined: 1, replacesBadgeNames: 1 }).lean(),
       Guess.find({ gameId: asObjectId(gameId), questionId: asObjectId(questionId) }, { pairName: 1 }).lean(),
     ]);
+    const { bindings, guesses } = withBadgeAliases(allBindings, allGuesses);
     return {
       joined: bindings.filter((b) => b.joined === true).map((b) => b.pairName),
       answered: [...new Set(guesses.map((g) => g.pairName).filter((name): name is string => Boolean(name)))],
@@ -1663,22 +1840,27 @@ export class GameDataRepository {
    */
   async haveAllJoinedPlayersGuessed(gameId: string, questionId: string): Promise<boolean> {
     const { PairBinding, Guess } = this.mongoService.getModels();
-    const bindings = await PairBinding.find(
+    const joined = await PairBinding.find(
       { gameId: asObjectId(gameId), joined: true },
-      { pairName: 1 },
+      { pairName: 1, replacesBadgeNames: 1 },
     ).lean();
-    if (bindings.length === 0) {
+    if (joined.length === 0) {
       return false;
     }
 
-    const guesses = await Guess.find(
-      {
-        gameId: asObjectId(gameId),
-        questionId: asObjectId(questionId),
-        pairName: { $in: bindings.map((b) => b.pairName) },
-      },
-      { pairName: 1 },
-    ).lean();
+    const aliased = withBadgeAliases(
+      joined,
+      await Guess.find(
+        {
+          gameId: asObjectId(gameId),
+          questionId: asObjectId(questionId),
+          pairName: { $in: joined.flatMap((b) => [b.pairName, ...(b.replacesBadgeNames ?? [])]) },
+        },
+        { pairName: 1 },
+      ).lean(),
+    );
+    const bindings = aliased.bindings;
+    const guesses = aliased.guesses;
 
     const guessedPairs = new Set(
       guesses.map((g) => g.pairName).filter((name): name is string => Boolean(name)),
@@ -1702,10 +1884,18 @@ export class GameDataRepository {
       throw new Error('No correct answer option for question.');
     }
 
-    const guesses = await Guess.find({
-      gameId: asObjectId(gameId),
-      questionId: asObjectId(questionId),
-    }).lean();
+    const bindings = await PairBinding.find(
+      { gameId: asObjectId(gameId) },
+      { pairName: 1, stationName: 1, joined: 1, replacesBadgeNames: 1 },
+    ).lean();
+    const aliased = withBadgeAliases(
+      bindings,
+      await Guess.find({
+        gameId: asObjectId(gameId),
+        questionId: asObjectId(questionId),
+      }).lean(),
+    );
+    const guesses = aliased.guesses;
 
     const guessByPair = new Map<string, string | null>();
     for (const guess of guesses) {
@@ -1713,13 +1903,8 @@ export class GameDataRepository {
       guessByPair.set(guess.pairName, (guess.slotLabel as string | undefined) ?? null);
     }
 
-    const bindings = await PairBinding.find(
-      { gameId: asObjectId(gameId) },
-      { pairName: 1, stationName: 1, joined: 1 },
-    ).lean();
-
     const correctSlotLabel = correct.slotLabel as string;
-    const results = playersWhoTookPart(bindings, guesses).map((player) => {
+    const results = playersWhoTookPart(aliased.bindings, guesses).map((player) => {
       const slotLabel = guessByPair.get(player.pairName) ?? null;
       return {
         pairName: player.pairName,
@@ -1759,7 +1944,13 @@ export class GameDataRepository {
       guessFilter['createdAt'] = { $gte: game.startedAt };
     }
 
-    const guesses = await Guess.find(guessFilter).lean();
+    const bindings = await PairBinding.find(
+      { gameId: asObjectId(gameId) },
+      { pairName: 1, stationName: 1, replacesBadgeNames: 1 },
+    ).lean();
+    // A swapped player's guesses on the broken badge count for the spare (hardware-failures.md 4.6).
+    const aliased = withBadgeAliases(bindings, await Guess.find(guessFilter).lean());
+    const guesses = aliased.guesses;
     const optionIds = [
       ...new Set(
         guesses
@@ -1785,12 +1976,7 @@ export class GameDataRepository {
       correctByPair.set(guess.pairName, (correctByPair.get(guess.pairName) ?? 0) + 1);
     }
 
-    const bindings = await PairBinding.find(
-      { gameId: asObjectId(gameId) },
-      { pairName: 1, stationName: 1 },
-    ).lean();
-
-    const scores = gamePlayers(bindings, guesses)
+    const scores = gamePlayers(aliased.bindings, guesses)
       .map((player) => ({
         pairName: player.pairName,
         stationName: player.stationName,

@@ -7,7 +7,7 @@ import { BadgeStateService } from './badge-state.service';
 import { QuestionCloser } from './question-closer';
 import { RoundFlowService } from './games/round-flow.service';
 import { PlayerRepository } from './persistence/player.repository';
-import { broadcastBindingsChanged } from './station-roster-sync';
+import { broadcastBindingsChanged, sendBindingSnapshot } from './station-roster-sync';
 
 const objectIdSchema = z.string().regex(/^[a-fA-F0-9]{24}$/, 'must be a 24-char hex ObjectId');
 
@@ -115,27 +115,7 @@ export class PairBindingsController {
    * applies on reconnect. A Zero that is offline fetches it itself later.
    */
   private async sendSnapshotToStation(pairName: string): Promise<void> {
-    try {
-      const snapshot = await this.gameDataRepository.getBinding(pairName);
-      if (!snapshot) {
-        return;
-      }
-      this.badgeStateService.sendToPairNames([snapshot.stationName], {
-        type: 'controller.welcome',
-        pairName: snapshot.stationName,
-        gameId: snapshot.gameId,
-        state: snapshot.state,
-        joined: snapshot.joined,
-        openQuestionId: snapshot.openQuestionId,
-        readyForNextQuestion: snapshot.readyForNextQuestion,
-        roundsComplete: snapshot.roundsComplete,
-        players: snapshot.players,
-        serverTime: new Date().toISOString(),
-      });
-    } catch (error) {
-      // The binding is saved; the Zero still gets the snapshot on reconnect.
-      this.logger.warn(`Could not send binding snapshot to '${pairName}': ${String(error)}`);
-    }
+    await sendBindingSnapshot(this.gameDataRepository, this.badgeStateService, pairName, this.logger);
   }
 
   /** Referee removes a station: unbind all its players; their guesses stay. */

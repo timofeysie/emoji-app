@@ -19,6 +19,8 @@ import { getWsUrl } from '../shared/ws-url';
 import { useIsSignedIn } from '../auth/sign-in-access';
 import { LeitnerSummaryCard, useLeitnerPlayer } from './components/LeitnerGamePanel';
 import type { GameKind, LeitnerSummary } from './leitner';
+import { pauseSummary, type GamePause } from './hardware-faults';
+import { cn } from '../shared/utils';
 
 type GameState =
   | 'draft'
@@ -67,6 +69,8 @@ type GamePlayDetail = {
   state: GameState;
   /** Absent on older servers: a class game. */
   kind?: GameKind;
+  /** Why the game is paused (hardware-failures.md 4.3); absent on older servers. */
+  pause?: GamePause | null;
   boundPairs: Array<{
     pairName: string;
     stationName?: string;
@@ -581,9 +585,16 @@ export function GamePlayView() {
                   Round {question.sequence}
                 </p>
                 {game.state === 'paused' && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-blue-100 px-2.5 py-1 text-xs font-medium text-blue-800">
+                  <span
+                    className={cn(
+                      'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium',
+                      game.pause?.reason === 'hardware'
+                        ? 'bg-amber-100 text-amber-900'
+                        : 'bg-blue-100 text-blue-800',
+                    )}
+                  >
                     <Pause className="h-3 w-3" aria-hidden />
-                    Paused
+                    {pauseSummary(game.pause)}
                   </span>
                 )}
               </div>

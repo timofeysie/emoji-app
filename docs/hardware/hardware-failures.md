@@ -1,6 +1,6 @@
 # Hardware failure alerts
 
-**Status:** 🟡 in progress — steps 1–6 done
+**Status:** 🟡 in progress — steps 1–8 done
 
 If a badge's NFC reader stops working, or a controller loses its badge,
 while a game is running, the game pauses itself and the referee sees why.
@@ -305,6 +305,11 @@ Warnings are in memory only; they are not stored on the game.
   new faults are added, fixed ones get `recoveredAt`, one that comes back
   is open again. The game never resumes by itself.
 - `game.paused` to stations carries `reason` (`referee` / `hardware`).
+- **Which badges count** (step 7): in the `lobby` every bound badge (the
+  referee fixes them before anyone joins); in an `active` or `paused` game,
+  and for the Start / Resume 409, only badges that **joined**. A station binds
+  its whole roster, so a slot that never joined is bound but never pauses
+  the game (`badgesThatCount`).
 
 ### 4.3 Pausing
 
@@ -398,6 +403,31 @@ player is the cleaner fix.
 
 `GET /games/:gameId/spare-badges` lists the badges that qualify for step 1,
 for the modal's picker.
+
+#### As built (step 7)
+
+- **Scores follow the badge, not the player.** Many class-game badges have no
+  player bound, so grouping by player would still split their score. Instead
+  the spare's `PairBinding` gets `replacesBadgeNames` (the broken badge, plus
+  any it replaced). Scores, round results, "has everyone answered" and the
+  answer status count the old badge's guesses as the spare's, and a replaced
+  badge put back by a roster sync is not a second player. The field is
+  cleared whenever a station binds the badge, so it never carries into
+  another game.
+- A spare that answers a round the player already answered on the broken
+  badge is refused (409, `AlreadyAnsweredError`).
+- A spare qualifies when it's connected to a live controller, `nfcStatus` is
+  `ok`, and it's bound to no game still being played, or to this game
+  without having joined (a station binds its whole roster).
+- The player binding moves with `reason: 'replacement'`. A Leitner game whose
+  student was never bound binds them to the spare.
+- Both stations get a `controller.welcome` snapshot (`sendBindingSnapshot`),
+  so each Zero re-syncs which badges are playing.
+- **Remove player**: `DELETE /games/:gameId/badges/:badgeName` (referee).
+  Guesses stay, the player binding ends, the fault is marked
+  `resolvedBy: 'removed'`, and the round closes if everyone left has
+  answered. Refused on a Leitner game.
+- `paused → completed` is allowed, for the dialog's End game.
 
 ### 4.7 Events
 
@@ -519,6 +549,20 @@ banner):
 - Leitner solo games show their referee view through the same panel, so
   they get all of the above.
 
+#### As built (step 8)
+
+- `useGameHardware` (GET `/hardware`, `game.hardware.changed`, live
+  `status.changed` for the badge cards), `HardwareProblemDialog`, and
+  `hardware-faults.ts` for the wording (`faultExplanation`, `pauseSummary`)
+  and the chips' health (`badgeHealthInGame`).
+- The dialog opens once per hardware pause (keyed by `pause.at`), on a new
+  lobby fault, and on a Start / Resume 409. After a refused Start it offers
+  **Start game** / **Start anyway** next to OK.
+- The "⚠ N hardware problems" chip counts live faults of the badges that
+  count, and reopens the dialog.
+- The paused banner in `GamePlayView` reads "Paused: Purple's NFC reader
+  stopped responding (+1 more)", amber for a hardware pause.
+
 ---
 
 ## 6. Steps
@@ -533,8 +577,8 @@ Each step is shippable on its own and keeps old firmware working.
 | 4 ✅ | **Server status**: schema + DTOs + broadcast | `badge-state.service.ts` |
 | 5 ✅ | **Badge card NFC icon**: replace status text, orange / red badge name, extract reusable card | `BadgesView.tsx`, `badge-stations.ts` |
 | 6 ✅ | **Fault rules + auto-pause**: `HardwareWatchService`, `onSlotStatusChanged`, grace-period warnings, `pause` on the game model, `game.hardware.changed`, `GET /games/:id/hardware`, 409 on Start / Resume; class and Leitner games | `server/src/games/`, `game-flow.controller.ts`, `models.ts` |
-| 7 | **Badge swap**: `POST /games/:id/badge-swaps`, `GET /games/:id/spare-badges`, scores grouped by player | `game-flow.controller.ts`, `player.repository.ts`, `game-data.repository.ts` |
-| 8 | **Referee modal**: `HardwareProblemDialog` with Swap badge / Remove player, spare picker, warning chip, orange / red player chips, paused banner reason | `GameRefereePanel.tsx`, `GamePlayView.tsx` |
+| 7 ✅ | **Badge swap**: `POST /games/:id/badge-swaps`, `GET /games/:id/spare-badges`, `DELETE /games/:id/badges/:badgeName`, scores carried over by `replacesBadgeNames` | `hardware.controller.ts`, `player.repository.ts`, `game-data.repository.ts` |
+| 8 ✅ | **Referee modal**: `HardwareProblemDialog` with Swap badge / Remove player, spare picker, warning chip, orange / red player chips, paused banner reason | `GameRefereePanel.tsx`, `GamePlayView.tsx` |
 | 9 | **Docs**: update `real-time-game/next-steps.md` and the logging section in `rainbow-connection/python/emoji-os/project/multiplayer-mode.md` with the `HW:` message and new events | docs |
 
 ## 7. Tests

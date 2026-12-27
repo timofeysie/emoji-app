@@ -50,8 +50,8 @@ export const bookVisibilityValues = ['open'] as const;
 export const pauseReasonValues = ['referee', 'hardware'] as const;
 /** A bound badge's hardware problem (hardware-failures.md 4.2). */
 export const hardwareFaultKindValues = ['nfc-missing', 'nfc-failed', 'badge-lost', 'controller-lost'] as const;
-/** How a fault left the game other than recovering (badge swap, step 7). */
-export const faultResolutionValues = ['swap'] as const;
+/** How a fault left the game other than recovering: the player moved to a spare badge, or was removed. */
+export const faultResolutionValues = ['swap', 'removed'] as const;
 /** How a game was made, when not by hand. */
 export const gameOriginKindValues = ['ai-draft'] as const;
 

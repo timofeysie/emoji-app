@@ -36,6 +36,7 @@ import {
   type GuessChartData,
 } from './components/PairGuessChart';
 import { authFetch } from '../auth/authFetch';
+import type { GamePause } from './hardware-faults';
 
 const focusSpring = { type: 'spring' as const, stiffness: 280, damping: 26 };
 const questionFocusSpring = {
@@ -144,6 +145,8 @@ type GameDetail = {
   createdAt: string;
   startedAt: string | null;
   endedAt: string | null;
+  /** Why the game is paused (hardware-failures.md 4.3); absent on older servers. */
+  pause?: GamePause | null;
   questions: Question[];
   boundPairs: BoundPair[];
 };
