@@ -1,5 +1,5 @@
 import { ClientSession } from 'mongoose';
-import { GameDataRepository, GameNotActiveError } from './game-data.repository';
+import { GameDataRepository, GameNotActiveError, mergePauseFaults, type HardwareFault } from './game-data.repository';
 import { MongoService } from './mongo.service';
 
 type LeanQuery<T> = { lean: jest.Mock<Promise<T>, []> };
@@ -636,7 +636,7 @@ describe('GameDataRepository', () => {
     const result = await repository.setGameState({ gameId: '507f1f77bcf86cd799439024', state: 'active' });
 
     expect(result).toEqual({ gameId: '507f1f77bcf86cd799439024', state: 'active', previousState: 'paused' });
-    expect(models.Game.updateOne).toHaveBeenCalledWith(expect.anything(), { $set: { state: 'active' } });
+    expect(models.Game.updateOne).toHaveBeenCalledWith(expect.anything(), { $set: { state: 'active', pause: null } });
   });
 
   it('sets startedAt on Start Game', async () => {
@@ -645,7 +645,7 @@ describe('GameDataRepository', () => {
     await repository.setGameState({ gameId: '507f1f77bcf86cd799439024', state: 'active' });
 
     expect(models.Game.updateOne).toHaveBeenCalledWith(expect.anything(), {
-      $set: { state: 'active', startedAt: expect.any(Date) },
+      $set: { state: 'active', pause: null, startedAt: expect.any(Date) },
     });
   });
 
@@ -668,5 +668,101 @@ describe('GameDataRepository', () => {
       expect(model.deleteMany).toHaveBeenCalledWith({ gameId: expect.anything() });
     }
     expect(models.Game.deleteOne).toHaveBeenCalledWith({ _id: expect.anything() });
+  });
+
+  describe('pause reason (docs/hardware/hardware-failures.md 4.3)', () => {
+    const fault: HardwareFault = {
+      kind: 'nfc-failed',
+      stationName: 'white',
+      badgeName: 'purple',
+      detail: 'EIO',
+      detectedAt: '2026-12-27T09:00:00.000Z',
+    };
+
+    it('stores a hardware pause with its faults', async () => {
+      models.Game.findById.mockReturnValue(createLeanQuery({ state: 'active' }));
+
+      await repository.setGameState({
+        gameId: '507f1f77bcf86cd799439024',
+        state: 'paused',
+        pause: { reason: 'hardware', faults: [fault] },
+      });
+
+      expect(models.Game.updateOne).toHaveBeenCalledWith(expect.anything(), {
+        $set: {
+          state: 'paused',
+          pause: {
+            reason: 'hardware',
+            at: expect.any(Date),
+            faults: [
+              {
+                kind: 'nfc-failed',
+                stationName: 'white',
+                badgeName: 'purple',
+                detail: 'EIO',
+                detectedAt: new Date(fault.detectedAt),
+                recoveredAt: null,
+              },
+            ],
+          },
+        },
+      });
+    });
+
+    it('stores a referee pause when no reason is given', async () => {
+      models.Game.findById.mockReturnValue(createLeanQuery({ state: 'active' }));
+
+      await repository.setGameState({ gameId: '507f1f77bcf86cd799439024', state: 'paused' });
+
+      expect(models.Game.updateOne).toHaveBeenCalledWith(expect.anything(), {
+        $set: { state: 'paused', pause: { reason: 'referee', at: expect.any(Date), faults: [] } },
+      });
+    });
+
+    it('marks a stored fault recovered when it is no longer live, and never resumes', async () => {
+      models.Game.findById.mockReturnValue(
+        createLeanQuery({
+          _id: 'g1',
+          state: 'paused',
+          pause: {
+            reason: 'hardware',
+            at: new Date('2026-12-27T09:00:01Z'),
+            faults: [{ ...fault, detectedAt: new Date(fault.detectedAt), recoveredAt: null }],
+          },
+        }),
+      );
+
+      const pause = await repository.updatePauseFaults('507f1f77bcf86cd799439024', [], new Date('2026-12-27T09:01:00Z'));
+
+      expect(pause?.faults).toEqual([{ ...fault, recoveredAt: '2026-12-27T09:01:00.000Z' }]);
+      expect(models.Game.updateOne).toHaveBeenCalledWith(
+        { _id: 'g1', state: 'paused' },
+        { $set: { pause: expect.objectContaining({ reason: 'hardware' }) } },
+      );
+      expect(models.Game.updateOne).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ $set: expect.objectContaining({ state: expect.anything() }) }),
+      );
+    });
+
+    it('leaves a game that is not paused alone', async () => {
+      models.Game.findById.mockReturnValue(createLeanQuery({ _id: 'g1', state: 'active' }));
+
+      expect(await repository.updatePauseFaults('507f1f77bcf86cd799439024', [fault])).toBeNull();
+      expect(models.Game.updateOne).not.toHaveBeenCalled();
+    });
+
+    it('merges faults: adds new ones, marks fixed ones, reopens one that comes back', () => {
+      const now = '2026-12-27T09:02:00.000Z';
+      const lost: HardwareFault = { kind: 'badge-lost', stationName: 'white', badgeName: 'spare', detectedAt: now };
+      const fixed = { ...fault, recoveredAt: '2026-12-27T09:01:00.000Z' };
+
+      expect(mergePauseFaults([{ ...fault, recoveredAt: null }], [fault], now)).toBeNull();
+      expect(mergePauseFaults([fixed], [fault, lost], now)).toEqual([
+        { ...fault, recoveredAt: null },
+        { ...lost, recoveredAt: null },
+      ]);
+      expect(mergePauseFaults([{ ...fault, recoveredAt: null, resolvedBy: 'swap' }], [], now)).toBeNull();
+    });
   });
 });

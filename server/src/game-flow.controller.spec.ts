@@ -5,6 +5,8 @@ import { BadgeStateService } from './badge-state.service';
 import { NfcCardService } from './nfc-card.service';
 import { GameExportService } from './xapi/game-export.service';
 import type { RoundFlowService } from './games/round-flow.service';
+import type { HardwareAutoPause, HardwareWatchService } from './games/hardware-watch.service';
+import type { HardwareFault } from './persistence/game-data.repository';
 import type { RefereeRequest } from './referee.guard';
 
 // The real guard loads `auth.ts` (ESM-only `jose`); handlers are called directly here.
@@ -99,6 +101,7 @@ describe('GameFlowController', () => {
       createdAt: new Date().toISOString(),
       startedAt: null,
       endedAt: null,
+      pause: null,
       questions: [],
       boundPairs: [],
     });
@@ -261,6 +264,7 @@ describe('GameFlowController', () => {
       createdAt: new Date().toISOString(),
       startedAt: new Date().toISOString(),
       endedAt: null,
+      pause: null,
       boundPairs: [
         { pairName: 'power-cable', stationName: 'power-cable', joined: true, readyForNextQuestion: null },
         { pairName: 'black', stationName: 'power-cable', joined: false, readyForNextQuestion: null },
@@ -293,6 +297,7 @@ describe('GameFlowController', () => {
       createdAt: new Date().toISOString(),
       startedAt: new Date().toISOString(),
       endedAt: null,
+      pause: null,
       boundPairs: [],
       questions: [
         {
@@ -334,6 +339,7 @@ describe('GameFlowController', () => {
       id: '507f1f77bcf86cd799439011',
       title: 'Demo Night',
       state: 'active',
+      pause: null,
       kind: 'class',
       boundPairs: [],
       totalRounds: 2,
@@ -372,6 +378,7 @@ describe('GameFlowController', () => {
       createdAt: new Date().toISOString(),
       startedAt: new Date().toISOString(),
       endedAt: null,
+      pause: null,
       boundPairs: [],
       questions: [
         {
@@ -483,6 +490,7 @@ describe('GameFlowController', () => {
       createdAt: new Date().toISOString(),
       startedAt: new Date().toISOString(),
       endedAt: null,
+      pause: null,
       boundPairs: [],
       questions: [
         {
@@ -599,6 +607,7 @@ describe('GameFlowController', () => {
       createdAt: new Date().toISOString(),
       startedAt: new Date().toISOString(),
       endedAt: null,
+      pause: null,
       boundPairs: [],
       questions: [
         {
@@ -868,6 +877,7 @@ describe('GameFlowController', () => {
       createdAt: new Date().toISOString(),
       startedAt: new Date().toISOString(),
       endedAt: null,
+      pause: null,
       boundPairs: [],
       questions: [
         {
@@ -1186,6 +1196,7 @@ describe('GameFlowController', () => {
         createdAt: new Date().toISOString(),
         startedAt: null,
         endedAt: null,
+        pause: null,
         questions: [],
         boundPairs: [],
       };
@@ -1224,6 +1235,7 @@ describe('GameFlowController', () => {
         createdAt: new Date().toISOString(),
         startedAt: null,
         endedAt: null,
+        pause: null,
         questions: [],
         boundPairs: [],
       });
@@ -1340,6 +1352,7 @@ describe('GameFlowController', () => {
         createdAt: new Date().toISOString(),
         startedAt: null,
         endedAt: null,
+        pause: null,
         questions: [],
         boundPairs: [],
       };
@@ -1608,6 +1621,124 @@ describe('GameFlowController', () => {
       );
 
       expect(res.status).toHaveBeenCalledWith(400);
+    });
+  });
+
+  describe('hardware faults (docs/hardware/hardware-failures.md)', () => {
+    const GAME = '507f1f77bcf86cd799439011';
+    const fault: HardwareFault = {
+      kind: 'nfc-failed',
+      stationName: 'white',
+      badgeName: 'purple',
+      detail: 'EIO',
+      detectedAt: '2026-12-27T09:00:00.000Z',
+    };
+    let autoPause: HardwareAutoPause | null;
+    const hardwareWatch = {
+      setAutoPause: jest.fn((fn: HardwareAutoPause) => {
+        autoPause = fn;
+      }),
+      getGameHardware: jest.fn(),
+      acknowledge: jest.fn(),
+      refresh: jest.fn().mockResolvedValue(undefined),
+    };
+    let hwController: GameFlowController;
+
+    beforeEach(() => {
+      autoPause = null;
+      hardwareWatch.getGameHardware.mockResolvedValue({ faults: [fault], warnings: [] });
+      hwController = new GameFlowController(
+        repository,
+        badgeStateService as unknown as BadgeStateService,
+        nfcCardService,
+        gameExportService as unknown as GameExportService,
+        undefined,
+        hardwareWatch as unknown as HardwareWatchService,
+      );
+      repository.getStationNamesByGameId.mockResolvedValue(['white']);
+    });
+
+    it('refuses Start with a bound badge that has a fault, listing the faults', async () => {
+      const res = createResponseMock();
+
+      await hwController.setGameState(GAME, { state: 'active' }, res as unknown as Response);
+
+      expect(res.status).toHaveBeenCalledWith(409);
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({ error: expect.any(String), hardwareFaults: [fault] }),
+      );
+      expect(repository.setGameState).not.toHaveBeenCalled();
+    });
+
+    it('starts or resumes anyway with ignoreHardware, and those faults no longer pause it', async () => {
+      const res = createResponseMock();
+      repository.setGameState.mockResolvedValue({ gameId: GAME, state: 'active', previousState: 'paused' });
+
+      await hwController.setGameState(GAME, { state: 'active', ignoreHardware: true }, res as unknown as Response);
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(hardwareWatch.acknowledge).toHaveBeenCalledWith(GAME, [fault]);
+      expect(repository.setGameState).toHaveBeenCalledWith({ gameId: GAME, state: 'active' });
+    });
+
+    it('starts as usual when no bound badge has a fault', async () => {
+      const res = createResponseMock();
+      hardwareWatch.getGameHardware.mockResolvedValue({ faults: [], warnings: [] });
+      repository.setGameState.mockResolvedValue({ gameId: GAME, state: 'active', previousState: 'lobby' });
+
+      await hwController.setGameState(GAME, { state: 'active' }, res as unknown as Response);
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(hardwareWatch.acknowledge).not.toHaveBeenCalled();
+    });
+
+    it('auto-pauses with reason hardware and tells the dashboard and the stations why', async () => {
+      const pause = { reason: 'hardware' as const, at: '2026-12-27T09:00:01.000Z', faults: [{ ...fault, recoveredAt: null }] };
+      repository.setGameState.mockResolvedValue({ gameId: GAME, state: 'paused', previousState: 'active' });
+      repository.getGameDetail.mockResolvedValue({
+        ...(await repository.getGameDetail(GAME))!,
+        state: 'paused',
+        pause,
+      });
+
+      await autoPause!(GAME, [fault]);
+
+      expect(repository.setGameState).toHaveBeenCalledWith({
+        gameId: GAME,
+        state: 'paused',
+        pause: { reason: 'hardware', faults: [fault] },
+      });
+      expect(badgeStateService.broadcastDashboard).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'game.state.changed', state: 'paused', pause }),
+      );
+      expect(badgeStateService.sendToPairNames).toHaveBeenCalledWith(
+        ['white'],
+        expect.objectContaining({ type: 'game.paused', gameId: GAME, reason: 'hardware' }),
+      );
+      expect(hardwareWatch.refresh).toHaveBeenCalled();
+    });
+
+    it('marks a referee pause as such for the stations', async () => {
+      repository.setGameState.mockResolvedValue({ gameId: GAME, state: 'paused', previousState: 'active' });
+
+      await hwController.setGameState(GAME, { state: 'paused' }, createResponseMock() as unknown as Response);
+
+      expect(repository.setGameState).toHaveBeenCalledWith({ gameId: GAME, state: 'paused' });
+      expect(badgeStateService.sendToPairNames).toHaveBeenCalledWith(
+        ['white'],
+        expect.objectContaining({ type: 'game.paused', reason: 'referee' }),
+      );
+    });
+
+    it('returns the live faults and warnings from GET /games/:id/hardware', async () => {
+      const res = createResponseMock();
+      const warning = { kind: 'badge-link-dropping', stationName: 'white', badgeName: 'spare', since: fault.detectedAt };
+      hardwareWatch.getGameHardware.mockResolvedValue({ faults: [fault], warnings: [warning] });
+
+      await hwController.getGameHardware(GAME, res as unknown as Response);
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith({ gameId: GAME, faults: [fault], warnings: [warning] });
     });
   });
 });

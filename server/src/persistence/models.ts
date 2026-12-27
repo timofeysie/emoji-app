@@ -14,6 +14,8 @@ import {
   contentDraftStatusValues,
   contentDraftTypeValues,
   contentSourceFormatValues,
+  faultResolutionValues,
+  hardwareFaultKindValues,
   gameKindValues,
   gameOriginKindValues,
   gameNfcCardGroupAssignmentStatusValues,
@@ -24,6 +26,7 @@ import {
   nfcCardStatusValues,
   participantRoleValues,
   participantStatusValues,
+  pauseReasonValues,
   playModeValues,
   playerBindingReasonValues,
   questionModeValues,
@@ -114,6 +117,30 @@ const gameOriginSchema = new Schema(
   { _id: false },
 );
 
+/** One hardware fault kept on a paused game, so the referee still sees it after the badge recovers. */
+const pauseFaultSchema = new Schema(
+  {
+    kind: { type: String, required: true, enum: hardwareFaultKindValues },
+    stationName: { type: String, required: true },
+    badgeName: { type: String, required: true },
+    detail: { type: String },
+    detectedAt: { type: Date, required: true },
+    recoveredAt: { type: Date, default: null },
+    resolvedBy: { type: String, enum: faultResolutionValues },
+  },
+  { _id: false },
+);
+
+/** Why a game is paused (hardware-failures.md 4.3). Cleared when it leaves `paused`. */
+const gamePauseSchema = new Schema(
+  {
+    reason: { type: String, required: true, enum: pauseReasonValues },
+    at: { type: Date, required: true },
+    faults: { type: [pauseFaultSchema], default: [] },
+  },
+  { _id: false },
+);
+
 const gameSchema = new Schema(
   {
     title: { type: String, required: true, trim: true },
@@ -133,6 +160,8 @@ const gameSchema = new Schema(
     /** Last failed xAPI export (Leitner games: kept as pending export until it succeeds). */
     exportError: { type: String },
     exportAttemptedAt: { type: Date },
+    /** Set while `paused`; missing on games paused before hardware alerts (read as a referee pause). */
+    pause: { type: gamePauseSchema, default: null },
   },
   { timestamps: true, collection: 'games' },
 );

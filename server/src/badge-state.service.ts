@@ -4,7 +4,7 @@ import type { WebSocket, WebSocketServer } from 'ws';
 
 const MAX_EMOJI_HISTORY = 100;
 /** Same as the client's STALE_CONNECTED_MS: older status means the controller is offline. */
-const STATION_LIVE_MS = 90_000;
+export const STATION_LIVE_MS = 90_000;
 /** Longest `nfcError` kept; the Zero cuts to the same length. */
 const NFC_ERROR_MAX = 40;
 
@@ -178,6 +178,14 @@ export type RealtimeEvent = Record<string, unknown> & { type: string };
 
 export type RosterChangedListener = (stationName: string, badgeNames: string[]) => void;
 
+/** One slot's new status, with the one it replaced (null on the first post since start). */
+export type SlotStatusChangedListener = (change: {
+  stationName: string;
+  badgeName: string;
+  status: StatusDto;
+  previous: StatusDto | null;
+}) => void;
+
 function sameNames(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((name) => b.includes(name));
 }
@@ -204,6 +212,12 @@ export class BadgeStateService {
   private readonly socketToPair = new Map<WebSocket, string>();
 
   private readonly rosterListeners: RosterChangedListener[] = [];
+  private readonly slotStatusListeners: SlotStatusChangedListener[] = [];
+
+  /** Called after every status post for a slot (liveness posts too: compare with `previous`). */
+  onSlotStatusChanged(listener: SlotStatusChangedListener): void {
+    this.slotStatusListeners.push(listener);
+  }
 
   /** Called when a station reports a roster that differs (order ignored) from the last one. */
   onRosterChanged(listener: RosterChangedListener): void {
@@ -362,8 +376,35 @@ export class BadgeStateService {
       statusEvent.badgeName,
     );
     this.bleStatusByBadgeKey.set(badgeKey, statusEvent);
+    const stationName = resolveStationName(statusEvent);
+    const badgeName = resolveSlotName(statusEvent);
+    const previous = this.getSlotStatus(stationName, badgeName);
     this.recordStationStatus(statusEvent);
     this.broadcastDashboard({ type: 'status.changed', ...statusEvent });
+    for (const listener of this.slotStatusListeners) {
+      try {
+        listener({ stationName, badgeName, status: statusEvent, previous });
+      } catch (error) {
+        console.error('[STATUS] slot status listener failed', error);
+      }
+    }
+  }
+
+  /** Last status for one slot of a station, or null when none was seen. */
+  getSlotStatus(stationName: string, badgeName: string): StatusDto | null {
+    return this.stationsByName.get(stationName)?.slots.get(badgeName)?.status ?? null;
+  }
+
+  /** Server time (ms) of the station's newest slot status, or null when it never posted. */
+  getStationLastStatusAt(stationName: string): number | null {
+    const station = this.stationsByName.get(stationName);
+    if (!station) return null;
+    let latest: number | null = null;
+    for (const slot of station.slots.values()) {
+      const at = slot.status?.timestamp ? new Date(slot.status.timestamp).getTime() : Number.NaN;
+      if (!Number.isNaN(at) && (latest == null || at > latest)) latest = at;
+    }
+    return latest;
   }
 
   private ensureStation(stationName: string, controllerId: string): StationState {

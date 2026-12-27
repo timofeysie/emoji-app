@@ -1,13 +1,20 @@
 import { Body, Controller, Get, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { z, ZodError } from 'zod';
-import { cardSlotProblem, GameDataRepository, GameNotActiveError } from './persistence/game-data.repository';
+import {
+  cardSlotProblem,
+  GameDataRepository,
+  GameNotActiveError,
+  type HardwareFault,
+} from './persistence/game-data.repository';
+import type { PauseReason } from './persistence/domain-types';
 import { REVEAL_SECONDS } from './persistence/domain-types';
 import { learningTagSchema } from './learning/learning-object';
 import { BadgeStateService } from './badge-state.service';
 import { NfcCardService, shortCardLabel } from './nfc-card.service';
 import { QuestionCloser } from './question-closer';
 import { advancesByItself, RoundFlowService } from './games/round-flow.service';
+import { HardwareWatchService } from './games/hardware-watch.service';
 import { broadcastBindingsChanged, reportRosterChange } from './station-roster-sync';
 import { GameExportService, type GameExportOutcome } from './xapi/game-export.service';
 import { RefereeGuard, refereeUserIdOf, type RefereeRequest } from './referee.guard';
@@ -107,6 +114,8 @@ const setQuestionStateSchema = z.object({
 
 const setGameStateSchema = z.object({
   state: gameLifecycleStateSchema,
+  /** Start / Resume with bound badges' hardware faults still open (hardware-failures.md 4.5). */
+  ignoreHardware: z.boolean().optional(),
 });
 
 const submitGuessSchema = z.object({
@@ -147,12 +156,38 @@ export class GameFlowController {
     private readonly nfcCardService: NfcCardService,
     private readonly gameExportService: GameExportService,
     private readonly roundFlow?: RoundFlowService,
+    private readonly hardwareWatch?: HardwareWatchService,
   ) {
     this.questionCloser = new QuestionCloser(gameDataRepository, badgeStateService, roundFlow);
     // A game whose rounds open by themselves ends after its final round, like End Game.
     roundFlow?.setAutoEnd(async (gameId) => {
       await this.applyGameState(gameId, 'completed');
     });
+    // A bound badge's hardware fault pauses an active game (docs/hardware/hardware-failures.md 4.3).
+    hardwareWatch?.setAutoPause(async (gameId, faults) => {
+      await this.applyGameState(gameId, 'paused', { reason: 'hardware', faults });
+    });
+  }
+
+  /** Live hardware faults and grace-period warnings of the game's bound badges. */
+  @Get('games/:gameId/hardware')
+  async getGameHardware(
+    @Param('gameId') gameId: string,
+    @Res() res: Response,
+  ): Promise<void> {
+    const gameIdResult = objectIdSchema.safeParse(gameId);
+    if (!gameIdResult.success) {
+      res.status(400).json({ error: 'Invalid gameId', details: getValidationErrors(gameIdResult.error) });
+      return;
+    }
+    try {
+      const hardware = this.hardwareWatch
+        ? await this.hardwareWatch.getGameHardware(gameId)
+        : { faults: [], warnings: [] };
+      res.status(200).json({ gameId, ...hardware });
+    } catch (error) {
+      res.status(500).json({ error: 'Failed to read hardware status', message: String(error) });
+    }
   }
 
   @Get('games')
@@ -251,6 +286,7 @@ export class GameFlowController {
         title: game.title,
         state: game.state,
         kind: game.kind,
+        pause: game.pause,
         // Badges that never joined aren't waited for, so they aren't shown.
         boundPairs: game.boundPairs.filter((pair) => pair.joined).map((pair) => ({
           pairName: pair.pairName,
@@ -491,13 +527,28 @@ export class GameFlowController {
     }
 
     try {
-      const { state } = payloadResult.data;
+      const { state, ignoreHardware } = payloadResult.data;
       if (state === 'active') {
         // A round no card can answer would never close (docs/hashbrown → Options per question).
         const slotProblem = cardSlotProblem(await this.gameDataRepository.getCardSlotCheck(gameId));
         if (slotProblem) {
           res.status(409).json({ error: slotProblem });
           return;
+        }
+        // Start / Resume with a broken bound badge: the referee decides (hardware-failures.md 4.5).
+        const hardwareFaults = this.hardwareWatch
+          ? (await this.hardwareWatch.getGameHardware(gameId)).faults
+          : [];
+        if (hardwareFaults.length > 0) {
+          if (!ignoreHardware) {
+            res.status(409).json({
+              error: `${hardwareFaults.length === 1 ? 'A badge has' : `${hardwareFaults.length} badges have`} a hardware problem.`,
+              hardwareFaults,
+            });
+            return;
+          }
+          // These no longer pause it; a new fault still does.
+          this.hardwareWatch?.acknowledge(gameId, hardwareFaults);
         }
       }
       const { openedQuestionId, leitnerExport } = await this.applyGameState(gameId, state);
@@ -521,10 +572,15 @@ export class GameFlowController {
   private async applyGameState(
     gameId: string,
     state: z.infer<typeof gameLifecycleStateSchema>,
+    pause?: { reason: PauseReason; faults: HardwareFault[] },
   ): Promise<{ openedQuestionId: string | null; leitnerExport: Record<string, unknown> | undefined }> {
     // Read before the transition: Play Again / Restart deletes the bindings.
     const stationNames = await this.gameDataRepository.getStationNamesByGameId(gameId);
-    const { previousState } = await this.gameDataRepository.setGameState({ gameId, state });
+    const { previousState } = await this.gameDataRepository.setGameState({
+      gameId,
+      state,
+      ...(state === 'paused' && pause ? { pause } : {}),
+    });
     const resumed = state === 'active' && previousState === 'paused';
 
     if (state === 'lobby') {
@@ -554,6 +610,7 @@ export class GameFlowController {
       gameId,
       ...(gameTitle ? { gameTitle } : {}),
       state,
+      ...(state === 'paused' ? { pause: gameDetail?.pause ?? null } : {}),
       serverTime,
     });
 
@@ -591,6 +648,7 @@ export class GameFlowController {
         this.badgeStateService.sendToPairNames(stationNames, {
           type: controllerEvent,
           gameId,
+          ...(state === 'paused' ? { reason: pause?.reason ?? 'referee' } : {}),
           serverTime,
         });
       }
@@ -624,6 +682,9 @@ export class GameFlowController {
     }
 
     this.roundFlow?.onGameState(gameDetail, state);
+    // Lobby: show faults the bound badges already have; paused: store them. Not awaited:
+    // an auto-pause runs inside a watch pass, which would wait on itself.
+    void this.hardwareWatch?.refresh();
 
     // Leitner games export themselves on completion and are deleted when
     // the LRS has everything (docs/xAPI/leitner-method.md → lifecycle).

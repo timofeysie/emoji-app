@@ -46,10 +46,19 @@ export const contentDraftTypeValues = ['game', 'chapter'] as const;
 export const contentDraftStatusValues = ['draft', 'accepted'] as const;
 /** Who sees a user book (G12). `org` and `private` come with organisations (security.md D8). */
 export const bookVisibilityValues = ['open'] as const;
+/** Why a game is paused (docs/hardware/hardware-failures.md 4.3). */
+export const pauseReasonValues = ['referee', 'hardware'] as const;
+/** A bound badge's hardware problem (hardware-failures.md 4.2). */
+export const hardwareFaultKindValues = ['nfc-missing', 'nfc-failed', 'badge-lost', 'controller-lost'] as const;
+/** How a fault left the game other than recovering (badge swap, step 7). */
+export const faultResolutionValues = ['swap'] as const;
 /** How a game was made, when not by hand. */
 export const gameOriginKindValues = ['ai-draft'] as const;
 
 export type GameState = (typeof gameStateValues)[number];
+export type PauseReason = (typeof pauseReasonValues)[number];
+export type HardwareFaultKind = (typeof hardwareFaultKindValues)[number];
+export type FaultResolution = (typeof faultResolutionValues)[number];
 export type ParticipantRole = (typeof participantRoleValues)[number];
 export type PlayMode = (typeof playModeValues)[number];
 export type ParticipantStatus = (typeof participantStatusValues)[number];

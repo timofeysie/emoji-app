@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { ClientSession, Types } from 'mongoose';
 import { MongoService } from './mongo.service';
-import { GameKind, GameState, LeitnerPickReason, LeitnerScope, PlayMode, QuestionMode, REVEAL_SECONDS, SlotLabel } from './domain-types';
+import { FaultResolution, GameKind, GameState, HardwareFaultKind, LeitnerPickReason, PauseReason, LeitnerScope, PlayMode, QuestionMode, REVEAL_SECONDS, SlotLabel } from './domain-types';
 import type { LearningTag } from '../learning/learning-object';
 import { asObjectId } from './models';
 import { shortCardLabel } from '../nfc-card.service';
@@ -242,6 +242,122 @@ export type GameGuessChartPayload = {
   }>;
 };
 
+/** A live hardware problem with a badge bound to a game (docs/hardware/hardware-failures.md 4.2). */
+export type HardwareFault = {
+  kind: HardwareFaultKind;
+  stationName: string;
+  badgeName: string;
+  /** `nfcError`, e.g. "EIO", "no-report". */
+  detail?: string;
+  /** Server ISO time the fault was first seen. */
+  detectedAt: string;
+};
+
+/** A fault as kept on a paused game: it stays listed after the badge recovers. */
+export type PauseFault = HardwareFault & {
+  recoveredAt: string | null;
+  resolvedBy?: FaultResolution;
+};
+
+export type GamePause = {
+  reason: PauseReason;
+  at: string;
+  faults: PauseFault[];
+};
+
+/** A bound badge, as the hardware watch sees it. */
+export type BoundBadge = { stationName: string; badgeName: string };
+
+/** A game the hardware watch looks after: in the lobby, being played or paused. */
+export type WatchedGame = {
+  gameId: string;
+  state: 'lobby' | 'active' | 'paused';
+  badges: BoundBadge[];
+};
+
+export function hardwareFaultKey(fault: Pick<HardwareFault, 'kind' | 'stationName' | 'badgeName'>): string {
+  return `${fault.kind}|${fault.stationName}|${fault.badgeName}`;
+}
+
+/**
+ * The paused game's stored faults after a new reading: new live faults are
+ * added, stored ones no longer live get `recoveredAt`, and one that comes
+ * back is open again. Null when nothing changed.
+ */
+export function mergePauseFaults(stored: PauseFault[], live: HardwareFault[], now: string): PauseFault[] | null {
+  const liveByKey = new Map(live.map((fault) => [hardwareFaultKey(fault), fault]));
+  let changed = false;
+  const merged = stored.map((fault) => {
+    const key = hardwareFaultKey(fault);
+    const current = liveByKey.get(key);
+    liveByKey.delete(key);
+    if (fault.resolvedBy) return fault;
+    if (current && fault.recoveredAt) {
+      changed = true;
+      return { ...fault, detail: current.detail, recoveredAt: null };
+    }
+    if (current && current.detail !== fault.detail) {
+      changed = true;
+      return { ...fault, detail: current.detail };
+    }
+    if (!current && !fault.recoveredAt) {
+      changed = true;
+      return { ...fault, recoveredAt: now };
+    }
+    return fault;
+  });
+  for (const fault of liveByKey.values()) {
+    changed = true;
+    merged.push({ ...fault, recoveredAt: null });
+  }
+  return changed ? merged : null;
+}
+
+const WATCHED_GAME_STATES = ['lobby', 'active', 'paused'] as const;
+
+type StoredPause = {
+  reason: string;
+  at: Date;
+  faults?: Array<{
+    kind: string;
+    stationName: string;
+    badgeName: string;
+    detail?: string | null;
+    detectedAt: Date;
+    recoveredAt?: Date | null;
+    resolvedBy?: string | null;
+  }>;
+} | null | undefined;
+
+function pauseFromStored(pause: StoredPause): GamePause | null {
+  if (!pause) return null;
+  return {
+    reason: pause.reason as PauseReason,
+    at: pause.at.toISOString(),
+    faults: (pause.faults ?? []).map((fault) => ({
+      kind: fault.kind as HardwareFaultKind,
+      stationName: fault.stationName,
+      badgeName: fault.badgeName,
+      ...(fault.detail ? { detail: fault.detail } : {}),
+      detectedAt: fault.detectedAt.toISOString(),
+      recoveredAt: fault.recoveredAt ? fault.recoveredAt.toISOString() : null,
+      ...(fault.resolvedBy ? { resolvedBy: fault.resolvedBy as FaultResolution } : {}),
+    })),
+  };
+}
+
+function pauseFaultToStored(fault: PauseFault) {
+  return {
+    kind: fault.kind,
+    stationName: fault.stationName,
+    badgeName: fault.badgeName,
+    ...(fault.detail ? { detail: fault.detail } : {}),
+    detectedAt: new Date(fault.detectedAt),
+    recoveredAt: fault.recoveredAt ? new Date(fault.recoveredAt) : null,
+    ...(fault.resolvedBy ? { resolvedBy: fault.resolvedBy } : {}),
+  };
+}
+
 export type GameDetail = RoundSettings & {
   id: string;
   title: string;
@@ -257,6 +373,8 @@ export type GameDetail = RoundSettings & {
   createdAt: string;
   startedAt: string | null;
   endedAt: string | null;
+  /** Why the game is paused; null unless `paused` (hardware-failures.md 4.3). */
+  pause: GamePause | null;
   questions: QuestionDetail[];
   boundPairs: BoundPairSummary[];
 };
@@ -1072,7 +1190,12 @@ export class GameDataRepository {
   }
 
   async setGameState(
-    input: { gameId: string; state: GameState },
+    input: {
+      gameId: string;
+      state: GameState;
+      /** Only with `paused`: why. Missing means the referee paused it. */
+      pause?: { reason: PauseReason; faults: HardwareFault[] };
+    },
   ): Promise<{ gameId: string; state: GameState; previousState: GameState }> {
     const { Game } = this.mongoService.getModels();
     const game = await Game.findById(asObjectId(input.gameId)).lean();
@@ -1106,7 +1229,7 @@ export class GameDataRepository {
 
       await Game.updateOne(
         { _id: gid },
-        { $set: { state: 'ready' }, $unset: { startedAt: '', endedAt: '' } },
+        { $set: { state: 'ready', pause: null }, $unset: { startedAt: '', endedAt: '' } },
       );
 
       await Question.updateMany(
@@ -1131,9 +1254,22 @@ export class GameDataRepository {
     };
     const timestampField = timestampFields[input.state];
 
+    const now = new Date();
+    // The pause reason lives only while paused; Resume and End clear it.
+    const pause =
+      input.state === 'paused'
+        ? {
+            reason: input.pause?.reason ?? 'referee',
+            at: now,
+            faults: (input.pause?.faults ?? []).map((fault) =>
+              pauseFaultToStored({ ...fault, recoveredAt: null }),
+            ),
+          }
+        : null;
+
     await Game.updateOne(
       { _id: asObjectId(input.gameId) },
-      { $set: { state: input.state, ...(timestampField ? { [timestampField]: new Date() } : {}) } },
+      { $set: { state: input.state, pause, ...(timestampField ? { [timestampField]: now } : {}) } },
     );
 
     return { gameId: input.gameId, state: input.state, previousState: currentState };
@@ -1415,6 +1551,61 @@ export class GameDataRepository {
         },
       },
     );
+  }
+
+  /** Games in the lobby, being played or paused, with their bound badges (hardware watch). */
+  async listWatchedGames(): Promise<WatchedGame[]> {
+    const { Game, PairBinding } = this.mongoService.getModels();
+    const games = await Game.find({ state: { $in: [...WATCHED_GAME_STATES] } }, { state: 1 }).lean();
+    if (games.length === 0) return [];
+    const bindings = await PairBinding.find(
+      { gameId: { $in: games.map((game) => game._id) } },
+      { gameId: 1, pairName: 1, stationName: 1 },
+    ).lean();
+    return games.map((game) => {
+      const gameId = String(game._id);
+      return {
+        gameId,
+        state: game.state as WatchedGame['state'],
+        badges: bindings
+          .filter((binding) => String(binding.gameId) === gameId)
+          .map((binding) => ({ stationName: stationOf(binding), badgeName: binding.pairName })),
+      };
+    });
+  }
+
+  /** Badges bound to one game, with their station. */
+  async getBoundBadges(gameId: string): Promise<BoundBadge[]> {
+    const { PairBinding } = this.mongoService.getModels();
+    const bindings = await PairBinding.find(
+      { gameId: asObjectId(gameId) },
+      { pairName: 1, stationName: 1 },
+    ).lean();
+    return bindings.map((binding) => ({ stationName: stationOf(binding), badgeName: binding.pairName }));
+  }
+
+  /**
+   * A paused game's stored faults after a new live reading (see
+   * `mergePauseFaults`). Returns the stored pause, or null when the game is
+   * not paused. Never resumes the game.
+   */
+  async updatePauseFaults(gameId: string, live: HardwareFault[], now = new Date()): Promise<GamePause | null> {
+    const { Game } = this.mongoService.getModels();
+    const game = await Game.findById(asObjectId(gameId), { state: 1, pause: 1 }).lean();
+    if (!game || game.state !== 'paused') return null;
+    const pause = pauseFromStored(game.pause as StoredPause) ?? {
+      reason: 'referee' as const,
+      at: now.toISOString(),
+      faults: [],
+    };
+    const merged = mergePauseFaults(pause.faults, live, now.toISOString());
+    if (!merged) return pause;
+    const next = { ...pause, faults: merged };
+    await Game.updateOne(
+      { _id: game._id, state: 'paused' },
+      { $set: { pause: { reason: next.reason, at: new Date(next.at), faults: merged.map(pauseFaultToStored) } } },
+    );
+    return next;
   }
 
   /** Player keys (badge names) bound to the game. */
@@ -1798,6 +1989,7 @@ export class GameDataRepository {
       createdAt: (game as unknown as { createdAt: Date }).createdAt.toISOString(),
       startedAt: game.startedAt ? game.startedAt.toISOString() : null,
       endedAt: game.endedAt ? game.endedAt.toISOString() : null,
+      pause: game.state === 'paused' ? pauseFromStored(game.pause as StoredPause) : null,
       questions: questions.map((q) => {
         const qid = (q._id as Types.ObjectId).toString();
         const opts = (optsByQuestion.get(qid) ?? [])

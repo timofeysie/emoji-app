@@ -20,6 +20,7 @@ function detail(overrides: Partial<GameDetail> = {}): GameDetail {
     createdAt: '2026-10-24T09:00:00.000Z',
     startedAt: '2026-10-24T09:00:00.000Z',
     endedAt: null,
+    pause: null,
     questions: [],
     boundPairs: [],
     ...overrides,

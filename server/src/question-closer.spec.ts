@@ -20,6 +20,7 @@ function game(overrides: Partial<GameDetail>): GameDetail {
     createdAt: '2026-11-29T09:00:00.000Z',
     startedAt: '2026-11-29T09:00:00.000Z',
     endedAt: null,
+    pause: null,
     questions: [
       { id: 'q1', sequence: 1, state: 'closed' },
       { id: 'q2', sequence: 2, state: 'draft' },

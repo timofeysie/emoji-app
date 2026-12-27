@@ -1,6 +1,6 @@
 # Hardware failure alerts
 
-**Status:** 🟡 in progress — steps 1–5 done
+**Status:** 🟡 in progress — steps 1–6 done
 
 If a badge's NFC reader stops working, or a controller loses its badge,
 while a game is running, the game pauses itself and the referee sees why.
@@ -282,6 +282,30 @@ type HardwareWarning = {
 
 Warnings are in memory only; they are not stored on the game.
 
+#### As built (step 6)
+
+- One pass (`HardwareWatchService.refresh`) reads every `lobby` / `active` /
+  `paused` game with its bindings (`listWatchedGames`) and works out each
+  game's live faults and warnings. It runs when a slot's health changes
+  (link, `nfcStatus`, `nfcError`, or a station posting again after 90 s),
+  after every game state change, and every 10 s (`controller-lost` and new
+  bindings produce no event). Passes run one at a time, so a game is paused
+  once.
+- `game.hardware.changed` is sent only when a game's faults or warnings
+  change.
+- A badge has at most one fault, the worst: `controller-lost` (its old
+  status says nothing), then `badge-lost`, then NFC. NFC counts only while
+  the link is `connected`.
+- A station not seen since the server started is not `controller-lost`: it
+  has had no chance to report.
+- **Start anyway / Resume anyway** (`ignoreHardware`) acknowledges the
+  current faults, so the next pass doesn't pause the game straight back. A
+  new fault, or one that clears and comes back, pauses it again.
+- While paused, each change updates `pause.faults` (`updatePauseFaults`):
+  new faults are added, fixed ones get `recoveredAt`, one that comes back
+  is open again. The game never resumes by itself.
+- `game.paused` to stations carries `reason` (`referee` / `hardware`).
+
 ### 4.3 Pausing
 
 `GameFlowController.applyGameState` is private. Mirror the
@@ -303,6 +327,8 @@ pause: {
 ```
 
 Cleared on resume. Include `pause` in `getGameDetail` / the play view.
+A referee pause stores `{ reason: 'referee', faults: [] }`; games paused
+before this field read `pause` as `null`.
 
 ### 4.4 Paused means paused
 
@@ -506,7 +532,7 @@ Each step is shippable on its own and keeps old firmware working.
 | 3 ✅ | **Zero relays health**: parse `HW:`, `nfcStatus` / `nfcError` in status posts, immediate post on change, frozen-Pico watchdog | `emoji-os-zero.py` |
 | 4 ✅ | **Server status**: schema + DTOs + broadcast | `badge-state.service.ts` |
 | 5 ✅ | **Badge card NFC icon**: replace status text, orange / red badge name, extract reusable card | `BadgesView.tsx`, `badge-stations.ts` |
-| 6 | **Fault rules + auto-pause**: `HardwareWatchService`, `onSlotStatusChanged`, grace-period warnings, `pause` on the game model, `game.hardware.changed`, `GET /games/:id/hardware`, 409 on Start / Resume; class and Leitner games | `server/src/games/`, `game-flow.controller.ts`, `models.ts` |
+| 6 ✅ | **Fault rules + auto-pause**: `HardwareWatchService`, `onSlotStatusChanged`, grace-period warnings, `pause` on the game model, `game.hardware.changed`, `GET /games/:id/hardware`, 409 on Start / Resume; class and Leitner games | `server/src/games/`, `game-flow.controller.ts`, `models.ts` |
 | 7 | **Badge swap**: `POST /games/:id/badge-swaps`, `GET /games/:id/spare-badges`, scores grouped by player | `game-flow.controller.ts`, `player.repository.ts`, `game-data.repository.ts` |
 | 8 | **Referee modal**: `HardwareProblemDialog` with Swap badge / Remove player, spare picker, warning chip, orange / red player chips, paused banner reason | `GameRefereePanel.tsx`, `GamePlayView.tsx` |
 | 9 | **Docs**: update `real-time-game/next-steps.md` and the logging section in `rainbow-connection/python/emoji-os/project/multiplayer-mode.md` with the `HW:` message and new events | docs |
