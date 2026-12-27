@@ -1,6 +1,6 @@
 # Hardware failure alerts
 
-**Status:** 🟡 in progress — steps 1–4 done
+**Status:** 🟡 in progress — steps 1–5 done
 
 If a badge's NFC reader stops working, or a controller loses its badge,
 while a game is running, the game pauses itself and the referee sees why.
@@ -425,8 +425,13 @@ The Badges page works this out from the slot's own status (a slot that was
 `connected` and dropped less than 5 s ago is orange). The referee screen uses
 the `warnings` and `faults` from `game.hardware.changed`.
 
-Extract the card body into an exported `BadgeSlotCard` (or export
-`StationSlotCard` itself) so the modal can reuse it unchanged.
+The card is exported from `BadgesView.tsx` as `BadgeSlotCard` so the modal
+can reuse it unchanged; `game`, `nfcCardMap` and `versionInfo` are optional
+there. The health rules live in `badge-stations.ts` (`slotHealth`,
+`BADGE_HEALTH_NAME_CLASS`, `badgeHealthTitle`, `BADGE_LOST_GRACE_MS`) so the
+referee's player chips (step 8) colour names the same way. A slot remembers
+`droppedAt` when a live link drops; a slot that never connected is not a
+fault.
 
 ### 5.2 Hardware problem modal
 
@@ -500,7 +505,7 @@ Each step is shippable on its own and keeps old firmware working.
 | 2 ✅ | **Pico NFC health**: probe, re-init, `HW:` reports, error spam removed, cross-out glyph | `emoji-os-pico.py` |
 | 3 ✅ | **Zero relays health**: parse `HW:`, `nfcStatus` / `nfcError` in status posts, immediate post on change, frozen-Pico watchdog | `emoji-os-zero.py` |
 | 4 ✅ | **Server status**: schema + DTOs + broadcast | `badge-state.service.ts` |
-| 5 | **Badge card NFC icon**: replace status text, orange / red badge name, extract reusable card | `BadgesView.tsx`, `badge-stations.ts` |
+| 5 ✅ | **Badge card NFC icon**: replace status text, orange / red badge name, extract reusable card | `BadgesView.tsx`, `badge-stations.ts` |
 | 6 | **Fault rules + auto-pause**: `HardwareWatchService`, `onSlotStatusChanged`, grace-period warnings, `pause` on the game model, `game.hardware.changed`, `GET /games/:id/hardware`, 409 on Start / Resume; class and Leitner games | `server/src/games/`, `game-flow.controller.ts`, `models.ts` |
 | 7 | **Badge swap**: `POST /games/:id/badge-swaps`, `GET /games/:id/spare-badges`, scores grouped by player | `game-flow.controller.ts`, `player.repository.ts`, `game-data.repository.ts` |
 | 8 | **Referee modal**: `HardwareProblemDialog` with Swap badge / Remove player, spare picker, warning chip, orange / red player chips, paused banner reason | `GameRefereePanel.tsx`, `GamePlayView.tsx` |
