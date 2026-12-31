@@ -94,6 +94,9 @@ describe('game draft rules', () => {
       optionsPerQuestion: 4,
       autoAdvance: false,
       revealSeconds: 5,
+      // New games: the first correct scan wins; one answer per badge (only-one-correct-answer-option.md).
+      onlyOneCorrect: true,
+      keepTrying: false,
     });
     // One digit on the badge (Improvement 3, R9).
     expect(draftSettingsSchema.parse({ autoAdvance: true, revealSeconds: 9 })).toMatchObject({ autoAdvance: true, revealSeconds: 9 });

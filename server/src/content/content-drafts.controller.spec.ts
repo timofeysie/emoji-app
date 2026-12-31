@@ -53,7 +53,7 @@ function draftRecord(overrides: Partial<ContentDraftRecord> = {}): ContentDraftR
     sourceId: SOURCE_ID,
     title: payload.title,
     payload,
-    settings: { mix: 'vocabulary', questionCount: 10, optionsPerQuestion: 4, autoAdvance: false, revealSeconds: 5 },
+    settings: { mix: 'vocabulary', questionCount: 10, optionsPerQuestion: 4, autoAdvance: false, revealSeconds: 5, onlyOneCorrect: true, keepTrying: false },
     problems: [],
     status: 'draft',
     shared: false,
@@ -148,7 +148,7 @@ describe('ContentDraftsController', () => {
           ownerUserId: OWNER,
           sourceId: SOURCE_ID,
           payload: null,
-          settings: { mix: 'vocabulary', questionCount: 10, optionsPerQuestion: 4, autoAdvance: false, revealSeconds: 5 },
+          settings: { mix: 'vocabulary', questionCount: 10, optionsPerQuestion: 4, autoAdvance: false, revealSeconds: 5, onlyOneCorrect: true, keepTrying: false },
           problems: [{ path: 'questions', message: 'No questions yet' }],
         }),
       );
@@ -165,6 +165,8 @@ describe('ContentDraftsController', () => {
         id: GAME_ID,
         autoAdvance: true,
         revealSeconds: 8,
+        onlyOneCorrect: false,
+        keepTrying: false,
         title: 'Story quiz',
         kind: 'class',
         contentSourceId: SOURCE_ID,
@@ -179,13 +181,13 @@ describe('ContentDraftsController', () => {
           title: 'Story quiz (copy)',
           remixedFromGameId: GAME_ID,
           // It runs like its original (Improvement 3, R4).
-          settings: { mix: 'vocabulary', questionCount: 1, optionsPerQuestion: 4, autoAdvance: true, revealSeconds: 8 },
+          settings: { mix: 'vocabulary', questionCount: 1, optionsPerQuestion: 4, autoAdvance: true, revealSeconds: 8, onlyOneCorrect: false, keepTrying: false },
         }),
       );
     });
 
     it('won’t duplicate a Leitner game', async () => {
-      games.getGameForDraft.mockResolvedValue({ id: GAME_ID, title: 'L', kind: 'leitner-solo', autoAdvance: false, revealSeconds: 5, contentSourceId: null, questions: [] });
+      games.getGameForDraft.mockResolvedValue({ id: GAME_ID, title: 'L', kind: 'leitner-solo', autoAdvance: false, revealSeconds: 5, onlyOneCorrect: false, keepTrying: false, contentSourceId: null, questions: [] });
       const { status } = await call((res) => controller.createDraft({ type: 'game', fromGameId: GAME_ID }, res, as(OWNER)));
       expect(status).toBe(400);
       expect(drafts.createDraft).not.toHaveBeenCalled();
@@ -221,7 +223,7 @@ describe('ContentDraftsController', () => {
 
   describe('update', () => {
     it('keeps the settings a client leaves out, such as an older page without the round settings', async () => {
-      drafts.getDraft.mockResolvedValue(draftRecord({ settings: { mix: 'vocabulary', questionCount: 10, optionsPerQuestion: 4, autoAdvance: true, revealSeconds: 8 } }));
+      drafts.getDraft.mockResolvedValue(draftRecord({ settings: { mix: 'vocabulary', questionCount: 10, optionsPerQuestion: 4, autoAdvance: true, revealSeconds: 8, onlyOneCorrect: true, keepTrying: false } }));
       const { status } = await call((res) =>
         controller.updateDraft(DRAFT_ID, { revision: 3, settings: { mix: 'grammar', questionCount: 12, optionsPerQuestion: 4 } }, res, as(OWNER)),
       );
@@ -229,7 +231,7 @@ describe('ContentDraftsController', () => {
       expect(drafts.updateDraft).toHaveBeenCalledWith(
         expect.objectContaining({
           changes: expect.objectContaining({
-            settings: { mix: 'grammar', questionCount: 12, optionsPerQuestion: 4, autoAdvance: true, revealSeconds: 8 },
+            settings: { mix: 'grammar', questionCount: 12, optionsPerQuestion: 4, autoAdvance: true, revealSeconds: 8, onlyOneCorrect: true, keepTrying: false },
           }),
         }),
       );
@@ -297,6 +299,8 @@ describe('ContentDraftsController', () => {
         // The referee opens each round unless the draft says otherwise (Improvement 3, R4).
         autoAdvance: false,
         revealSeconds: 5,
+        onlyOneCorrect: true,
+        keepTrying: false,
       });
       expect(drafts.updateDraft).toHaveBeenCalledWith(
         expect.objectContaining({ revision: 3, changes: { status: 'accepted', resultGameId: GAME_ID, shared: false } }),
@@ -381,11 +385,11 @@ describe('ContentDraftsController', () => {
     });
 
     it('Save as library chapter reuses the game’s kept source, and refuses a game with none', async () => {
-      games.getGameForDraft.mockResolvedValueOnce({ id: GAME_ID, title: 'Quiz', kind: 'class', autoAdvance: false, revealSeconds: 5, contentSourceId: SOURCE_ID, questions: [] });
+      games.getGameForDraft.mockResolvedValueOnce({ id: GAME_ID, title: 'Quiz', kind: 'class', autoAdvance: false, revealSeconds: 5, onlyOneCorrect: false, keepTrying: false, contentSourceId: SOURCE_ID, questions: [] });
       expect((await call((res) => controller.createDraft({ type: 'chapter', fromGameId: GAME_ID }, res, as(OTHER)))).status).toBe(201);
       expect(drafts.createDraft).toHaveBeenCalledWith(expect.objectContaining({ ownerUserId: OTHER, sourceId: SOURCE_ID }));
 
-      games.getGameForDraft.mockResolvedValueOnce({ id: GAME_ID, title: 'Quiz', kind: 'class', autoAdvance: false, revealSeconds: 5, contentSourceId: null, questions: [] });
+      games.getGameForDraft.mockResolvedValueOnce({ id: GAME_ID, title: 'Quiz', kind: 'class', autoAdvance: false, revealSeconds: 5, onlyOneCorrect: false, keepTrying: false, contentSourceId: null, questions: [] });
       expect((await call((res) => controller.createDraft({ type: 'chapter', fromGameId: GAME_ID }, res, as(OTHER)))).status).toBe(400);
     });
 

@@ -40,6 +40,7 @@ function leitnerGame(overrides: Partial<GameExportData> = {}): GameExportData {
     guesses: [
       { id: 'g1', questionId: 'q1', badgeName: 'red', stationName: 's1', slotLabel: 'A', createdAt: '2026-10-23T09:01:05.000Z' },
     ],
+    attempts: [],
     ...overrides,
   };
 }

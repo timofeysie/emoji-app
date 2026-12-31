@@ -110,6 +110,8 @@ type Question = {
   closedAt?: string | null;
   /** Guesses already recorded for this question (any pair). */
   guessCount?: number;
+  /** The badge whose correct scan won the round ("Only one correct"). */
+  wonBy?: string | null;
   answerOptions: AnswerOption[];
 };
 
@@ -134,6 +136,10 @@ type GameDetail = {
   autoAdvance?: boolean;
   /** The answer reveal before the next round opens, in seconds. */
   revealSeconds?: number;
+  /** The first correct scan wins the round (only-one-correct-answer-option.md). Absent on older servers. */
+  onlyOneCorrect?: boolean;
+  /** A wrong scan doesn't use up the badge's answer. */
+  keepTrying?: boolean;
   /** Made from a draft (docs/hashbrown). A duplicate credits its game by title only. */
   origin?: {
     draftId: string;
@@ -503,6 +509,11 @@ function QuestionCard({
           >
             {question.text}
           </p>
+          {question.wonBy && (
+            <p className="mt-0.5 text-[11px] font-medium text-blue-700">
+              Won by <span className="capitalize">{question.wonBy}</span>
+            </p>
+          )}
           {guesses.length > 0 ? (
             <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
               {guesses.map((guess) => (
@@ -1070,6 +1081,8 @@ export function GameDetailView() {
               isLeitner={isLeitner}
               autoAdvance={game.autoAdvance}
               revealSeconds={game.revealSeconds}
+              onlyOneCorrect={game.onlyOneCorrect}
+              keepTrying={game.keepTrying}
               onSaved={() => void loadGame({ silent: true })}
             />
             <GameRefereePanel

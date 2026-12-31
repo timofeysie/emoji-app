@@ -39,6 +39,10 @@ export type DraftSettings = {
   autoAdvance: boolean;
   /** The answer reveal before the next round opens, 3–9 s. */
   revealSeconds: number;
+  /** The first correct scan wins and ends the round: on for new games (only-one-correct-answer-option.md). */
+  onlyOneCorrect: boolean;
+  /** A wrong scan doesn't use up the badge's answer: off unless asked. */
+  keepTrying: boolean;
 };
 
 export type DraftProblem = { path: string; message: string };

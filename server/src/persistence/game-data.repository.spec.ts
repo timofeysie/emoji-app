@@ -5,6 +5,9 @@ import {
   GameDataRepository,
   GameNotActiveError,
   mergePauseFaults,
+  QuestionNotOpenError,
+  RoundAlreadyWonError,
+  roundSettingsOf,
   type HardwareFault,
 } from './game-data.repository';
 import { MongoService } from './mongo.service';
@@ -48,6 +51,7 @@ describe('GameDataRepository', () => {
       findOne: jest.fn(),
       countDocuments: jest.fn(),
       updateMany: jest.fn(),
+      updateOne: jest.fn(),
       deleteMany: jest.fn(),
     },
     AnswerOption: {
@@ -63,6 +67,11 @@ describe('GameDataRepository', () => {
       create: jest.fn(),
       find: jest.fn(),
       exists: jest.fn(),
+      deleteMany: jest.fn(),
+    },
+    GuessAttempt: {
+      create: jest.fn(),
+      find: jest.fn(),
       deleteMany: jest.fn(),
     },
     PairBinding: {
@@ -96,6 +105,9 @@ describe('GameDataRepository', () => {
     jest.clearAllMocks();
     (mongoService.getModels as jest.Mock).mockReturnValue(models);
     models.Game.db.startSession.mockResolvedValue(session);
+    // No round won and no wrong tries unless a test says so.
+    models.Question.findOne.mockReturnValue(createLeanQuery(null));
+    models.GuessAttempt.find.mockReturnValue(createLeanQuery([]));
   });
 
   it('creates a game and returns its id', async () => {
@@ -200,6 +212,172 @@ describe('GameDataRepository', () => {
       isCorrect: false,
       cardLabel: '?',
       gameTitle: 'Demo Night',
+    });
+  });
+
+  /** docs/real-time-game/only-one-correct-answer-option.md */
+  describe('only one correct and keep trying', () => {
+    const GAME = '507f1f77bcf86cd799439024';
+    const QUESTION = '507f1f77bcf86cd799439025';
+    const scan = { gameId: GAME, questionId: QUESTION, pairName: 'green', cardUid: 'C1', slotLabel: 'A' as const };
+
+    function round(game: Record<string, unknown>, question: Record<string, unknown> = {}, option = { slotLabel: 'A', isCorrect: true }) {
+      models.Game.findById.mockReturnValue(createLeanQuery({ _id: 'g1', title: 'Demo Night', state: 'active', ...game }));
+      models.Question.findOne.mockReturnValue(createLeanQuery({ _id: 'q1', state: 'open', gameId: 'g1', ...question }));
+      models.GameNfcCardGroupAssignment.findOne.mockReturnValue(createLeanQuery(null));
+      models.PairBinding.findOne.mockReturnValue(createLeanQuery(null));
+      models.AnswerOption.findOne.mockReturnValue(
+        createLeanQuery({ _id: { toString: () => '507f1f77bcf86cd799439022' }, ...option }),
+      );
+      models.Guess.create.mockResolvedValue([{ _id: { toString: () => '507f1f77bcf86cd799439023' } }]);
+      models.GuessAttempt.create.mockResolvedValue([{ _id: { toString: () => '507f1f77bcf86cd799439027' } }]);
+    }
+
+    it('reads missing settings as off: games made before the options keep the old rule', () => {
+      expect(roundSettingsOf({})).toMatchObject({ onlyOneCorrect: false, keepTrying: false });
+      expect(roundSettingsOf({ onlyOneCorrect: true, keepTrying: true })).toMatchObject({ onlyOneCorrect: true, keepTrying: true });
+    });
+
+    it('gives new games "only one correct" unless asked otherwise', async () => {
+      models.Game.create.mockResolvedValue({ _id: { toString: () => 'g1' } });
+      await repository.createGame({ title: 'Quiz', createdByUserId: '507f1f77bcf86cd799439021' });
+      expect(models.Game.create).toHaveBeenLastCalledWith(expect.objectContaining({ onlyOneCorrect: true }));
+      expect(models.Game.create.mock.calls[0][0]).not.toHaveProperty('keepTrying');
+
+      await repository.createGame({ title: 'Quiz', createdByUserId: '507f1f77bcf86cd799439021', onlyOneCorrect: false, keepTrying: true });
+      expect(models.Game.create).toHaveBeenLastCalledWith(expect.objectContaining({ onlyOneCorrect: false, keepTrying: true }));
+    });
+
+    it('claims the round for the first correct scan', async () => {
+      round({ onlyOneCorrect: true });
+      models.Question.updateOne.mockResolvedValue({ modifiedCount: 1 });
+
+      const result = await repository.submitGuess(scan);
+
+      expect(result).toMatchObject({ isCorrect: true, wonRound: true });
+      expect(models.Question.updateOne).toHaveBeenCalledWith(
+        { _id: 'q1', state: 'open', wonBy: { $exists: false } },
+        { $set: { wonBy: { pairName: 'green', guessId: expect.anything(), at: expect.any(Date) } } },
+        { session },
+      );
+    });
+
+    it('refuses a correct scan that loses the claim, rolling its guess back', async () => {
+      round({ onlyOneCorrect: true });
+      models.Question.updateOne.mockResolvedValue({ modifiedCount: 0 });
+      models.Question.findOne
+        .mockReturnValueOnce(createLeanQuery({ _id: 'q1', state: 'open', gameId: 'g1' }))
+        .mockReturnValueOnce(createLeanQuery({ wonBy: { pairName: 'white' } }));
+
+      await expect(repository.submitGuess(scan)).rejects.toEqual(new RoundAlreadyWonError('white'));
+      expect(session.abortTransaction).toHaveBeenCalled();
+    });
+
+    it('refuses any scan once the round is won, before storing anything', async () => {
+      round({ onlyOneCorrect: true }, { wonBy: { pairName: 'white' } }, { slotLabel: 'B', isCorrect: false });
+
+      await expect(repository.submitGuess({ ...scan, slotLabel: 'B' })).rejects.toBeInstanceOf(RoundAlreadyWonError);
+      expect(models.Guess.create).not.toHaveBeenCalled();
+    });
+
+    it('runs once more after a write conflict, and then finds the round won', async () => {
+      round({ onlyOneCorrect: true });
+      const conflict = Object.assign(new Error('WriteConflict'), { errorLabels: ['TransientTransactionError'] });
+      models.Question.updateOne.mockRejectedValueOnce(conflict);
+      models.Question.findOne
+        .mockReturnValueOnce(createLeanQuery({ _id: 'q1', state: 'open', gameId: 'g1' }))
+        .mockReturnValueOnce(createLeanQuery({ _id: 'q1', state: 'open', gameId: 'g1', wonBy: { pairName: 'white' } }));
+
+      await expect(repository.submitGuess(scan)).rejects.toEqual(new RoundAlreadyWonError('white'));
+      expect(models.Game.findById).toHaveBeenCalledTimes(2);
+    });
+
+    it('lets several badges be correct when the option is off', async () => {
+      round({ onlyOneCorrect: false });
+
+      const result = await repository.submitGuess(scan);
+
+      expect(result.isCorrect).toBe(true);
+      expect(result).not.toHaveProperty('wonRound');
+      expect(models.Question.updateOne).not.toHaveBeenCalled();
+    });
+
+    it('refuses a scan for a closed round with QuestionNotOpenError', async () => {
+      round({}, { state: 'closed' });
+      await expect(repository.submitGuess(scan)).rejects.toBeInstanceOf(QuestionNotOpenError);
+    });
+
+    it('stores a wrong scan as a try when keep trying is on, so the badge can scan again', async () => {
+      round({ keepTrying: true }, {}, { slotLabel: 'B', isCorrect: false });
+
+      const result = await repository.submitGuess({ ...scan, slotLabel: 'B' });
+
+      expect(result).toMatchObject({ guessId: '', attemptId: '507f1f77bcf86cd799439027', isCorrect: false, canRetry: true });
+      expect(models.Guess.create).not.toHaveBeenCalled();
+      expect(models.GuessAttempt.create).toHaveBeenCalledWith(
+        [expect.objectContaining({ pairName: 'green', slotLabel: 'B', cardUid: 'C1' })],
+        { session },
+      );
+    });
+
+    it('stores a correct scan as the answer when keep trying is on', async () => {
+      round({ keepTrying: true });
+
+      const result = await repository.submitGuess(scan);
+
+      expect(result).toMatchObject({ guessId: '507f1f77bcf86cd799439023', isCorrect: true });
+      expect(models.GuessAttempt.create).not.toHaveBeenCalled();
+    });
+
+    it('uses up the answer on a wrong scan when keep trying is off', async () => {
+      round({}, {}, { slotLabel: 'B', isCorrect: false });
+
+      const result = await repository.submitGuess({ ...scan, slotLabel: 'B' });
+
+      expect(result.guessId).toBe('507f1f77bcf86cd799439023');
+      expect(result).not.toHaveProperty('canRetry');
+    });
+
+    it('marks badges that never scanned too slow when the round was won; badges that tried stay wrong', async () => {
+      models.AnswerOption.findOne.mockReturnValue(createLeanQuery({ slotLabel: 'A', isCorrect: true }));
+      models.PairBinding.find.mockReturnValue(
+        createLeanQuery([
+          { pairName: 'green', joined: true },
+          { pairName: 'white', joined: true },
+          { pairName: 'red', joined: true },
+        ]),
+      );
+      models.Guess.find.mockReturnValue(createLeanQuery([{ pairName: 'green', slotLabel: 'A' }]));
+      models.GuessAttempt.find.mockReturnValue(
+        createLeanQuery([
+          { pairName: 'white', slotLabel: 'C', createdAt: new Date('2026-12-27T10:00:02Z') },
+          { pairName: 'white', slotLabel: 'B', createdAt: new Date('2026-12-27T10:00:01Z') },
+        ]),
+      );
+      models.Question.findOne.mockReturnValue(createLeanQuery({ wonBy: { pairName: 'green' } }));
+
+      const result = await repository.computeQuestionResult(GAME, QUESTION);
+
+      expect(result.wonBy).toBe('green');
+      expect(result.results).toEqual([
+        { pairName: 'green', stationName: 'green', badgeName: 'green', slotLabel: 'A', isCorrect: true },
+        // Its last try, wrong.
+        { pairName: 'white', stationName: 'white', badgeName: 'white', slotLabel: 'C', isCorrect: false },
+        { pairName: 'red', stationName: 'red', badgeName: 'red', slotLabel: null, isCorrect: false, tooSlow: true },
+      ]);
+    });
+
+    it('marks no one too slow when no one won', async () => {
+      models.AnswerOption.findOne.mockReturnValue(createLeanQuery({ slotLabel: 'A', isCorrect: true }));
+      models.PairBinding.find.mockReturnValue(createLeanQuery([{ pairName: 'red', joined: true }]));
+      models.Guess.find.mockReturnValue(createLeanQuery([]));
+
+      const result = await repository.computeQuestionResult(GAME, QUESTION);
+
+      expect(result).not.toHaveProperty('wonBy');
+      expect(result.results).toEqual([
+        { pairName: 'red', stationName: 'red', badgeName: 'red', slotLabel: null, isCorrect: false },
+      ]);
     });
   });
 
@@ -782,6 +960,12 @@ describe('GameDataRepository', () => {
     });
     expect(models.PairBinding.updateMany).not.toHaveBeenCalled();
     expect(models.Guess.deleteMany).toHaveBeenCalled();
+    expect(models.GuessAttempt.deleteMany).toHaveBeenCalledWith({ gameId: expect.anything() });
+    // A won round opens fresh on the next run.
+    expect(models.Question.updateMany).toHaveBeenCalledWith(expect.anything(), {
+      $set: { state: 'closed' },
+      $unset: { openedAt: '', closedAt: '', wonBy: '' },
+    });
   });
 
   it('keeps startedAt on Resume, so guesses from before the pause still score', async () => {
@@ -818,7 +1002,7 @@ describe('GameDataRepository', () => {
     await repository.deleteGame('507f1f77bcf86cd799439024');
 
     expect(models.AnswerOption.deleteMany).toHaveBeenCalledWith({ questionId: { $in: ['q1', 'q2'] } });
-    for (const model of [models.Guess, models.Question, models.GameParticipant, models.GameNfcCardGroupAssignment, models.PairBinding, models.PlayerBinding]) {
+    for (const model of [models.Guess, models.GuessAttempt, models.Question, models.GameParticipant, models.GameNfcCardGroupAssignment, models.PairBinding, models.PlayerBinding]) {
       expect(model.deleteMany).toHaveBeenCalledWith({ gameId: expect.anything() });
     }
     expect(models.Game.deleteOne).toHaveBeenCalledWith({ _id: expect.anything() });

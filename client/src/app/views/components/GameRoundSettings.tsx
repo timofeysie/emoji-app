@@ -15,6 +15,8 @@ export function GameRoundSettings({
   isLeitner,
   autoAdvance,
   revealSeconds,
+  onlyOneCorrect,
+  keepTrying,
   onSaved,
 }: {
   gameId: string;
@@ -23,11 +25,16 @@ export function GameRoundSettings({
   /** Absent on older servers. */
   autoAdvance?: boolean;
   revealSeconds?: number;
+  /** Absent on older servers and games made before it: off. */
+  onlyOneCorrect?: boolean;
+  keepTrying?: boolean;
   onSaved: () => void;
 }) {
   const stored: RoundSettings = {
     autoAdvance: isLeitner || autoAdvance === true,
     revealSeconds: revealSeconds ?? GAME_LIMITS.defaultRevealSeconds,
+    onlyOneCorrect: onlyOneCorrect === true,
+    keepTrying: keepTrying === true,
   };
   const [value, setValue] = useState(stored);
   const [saving, setSaving] = useState(false);
@@ -37,7 +44,7 @@ export function GameRoundSettings({
   useEffect(() => {
     setValue(stored);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stored.autoAdvance, stored.revealSeconds]);
+  }, [stored.autoAdvance, stored.revealSeconds, stored.onlyOneCorrect, stored.keepTrying]);
 
   const active = state === 'active';
 
@@ -48,7 +55,11 @@ export function GameRoundSettings({
     setError(null);
     try {
       const body: Partial<RoundSettings> = { revealSeconds: next.revealSeconds };
-      if (!isLeitner) body.autoAdvance = next.autoAdvance;
+      if (!isLeitner) {
+        body.autoAdvance = next.autoAdvance;
+        body.onlyOneCorrect = next.onlyOneCorrect;
+        body.keepTrying = next.keepTrying;
+      }
       const res = await authFetch(`/api/games/${gameId}/settings`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -75,6 +86,7 @@ export function GameRoundSettings({
         value={value}
         disabled={active || saving}
         autoAdvanceLocked={isLeitner}
+        answerRulesHidden={isLeitner}
         note={
           active
             ? 'Pause the game to change this.'

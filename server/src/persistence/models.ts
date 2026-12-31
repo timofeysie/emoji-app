@@ -154,6 +154,14 @@ const gameSchema = new Schema(
     autoAdvance: { type: Boolean },
     /** The answer reveal before the next round opens by itself (R9). Missing: `REVEAL_SECONDS.default`. */
     revealSeconds: { type: Number, min: REVEAL_SECONDS.min, max: REVEAL_SECONDS.max },
+    /**
+     * The first correct scan wins the round and ends it
+     * (docs/real-time-game/only-one-correct-answer-option.md, D1). New games
+     * get `true`; missing (games made before it) reads as off.
+     */
+    onlyOneCorrect: { type: Boolean },
+    /** A wrong scan doesn't use up the badge's answer (D2). Missing: off. */
+    keepTrying: { type: Boolean },
     /** Missing: made by hand. */
     origin: { type: gameOriginSchema, default: undefined, immutable: true },
     createdByUserId: { type: objectId, ref: 'User', required: true, immutable: true },
@@ -291,6 +299,15 @@ const questionLearningSchema = new Schema(
   { _id: false },
 );
 
+const questionWonBySchema = new Schema(
+  {
+    pairName: { type: String, required: true },
+    guessId: { type: objectId, ref: 'Guess', required: true },
+    at: { type: Date, required: true },
+  },
+  { _id: false },
+);
+
 const questionSchema = new Schema(
   {
     gameId: { type: objectId, ref: 'Game', required: true, immutable: true },
@@ -301,6 +318,8 @@ const questionSchema = new Schema(
     openedAt: { type: Date },
     closedAt: { type: Date },
     learning: { type: questionLearningSchema, default: undefined, immutable: true },
+    /** The badge whose correct scan won this round (`onlyOneCorrect`, D3). Cleared on Play Again. */
+    wonBy: { type: questionWonBySchema, default: undefined },
     createdByUserId: { type: objectId, ref: 'User', required: true, immutable: true },
   },
   { timestamps: true, collection: 'questions' },
@@ -401,6 +420,26 @@ guessSchema.index(
 guessSchema.index({ gameId: 1, questionId: 1, createdAt: -1 });
 guessSchema.index({ questionId: 1, createdAt: -1 });
 
+/**
+ * A wrong scan in a `keepTrying` game (docs/real-time-game/only-one-correct-answer-option.md, D2).
+ * Append-only: a badge can have many per round. `Guess` stays the badge's one
+ * answer, so results, scores and charts read it unchanged.
+ */
+const guessAttemptSchema = new Schema(
+  {
+    gameId: { type: objectId, ref: 'Game', required: true, immutable: true },
+    questionId: { type: objectId, ref: 'Question', required: true, immutable: true },
+    /** Player key: the badge name (Mode 1: the pair name). */
+    pairName: { type: String, required: true, immutable: true },
+    stationName: { type: String, immutable: true },
+    badgeName: { type: String, immutable: true },
+    cardUid: { type: String, immutable: true },
+    slotLabel: { type: String, enum: slotLabelValues, immutable: true },
+  },
+  { timestamps: { createdAt: true, updatedAt: false }, collection: 'guessAttempts' },
+);
+guessAttemptSchema.index({ gameId: 1, questionId: 1, pairName: 1, createdAt: 1 });
+
 const pairBindingSchema = new Schema(
   {
     /** Player key: the badge name (Mode 1: the pair name). */
@@ -493,6 +532,9 @@ const contentDraftSchema = new Schema(
           /** Copied onto the game at Create game (Improvement 3, R4). */
           autoAdvance: { type: Boolean, default: false },
           revealSeconds: { type: Number, default: REVEAL_SECONDS.default },
+          /** Copied onto the game at Create game (only-one-correct-answer-option.md, D1–D2). */
+          onlyOneCorrect: { type: Boolean, default: true },
+          keepTrying: { type: Boolean, default: false },
         },
         { _id: false },
       ),
@@ -624,6 +666,7 @@ export type NfcCardGroup = InferSchemaType<typeof nfcCardGroupSchema>;
 export type NfcCard = InferSchemaType<typeof nfcCardSchema>;
 export type GameNfcCardGroupAssignment = InferSchemaType<typeof gameNfcCardGroupAssignmentSchema>;
 export type Guess = InferSchemaType<typeof guessSchema>;
+export type GuessAttempt = InferSchemaType<typeof guessAttemptSchema>;
 export type PairBinding = InferSchemaType<typeof pairBindingSchema>;
 export type ContentSource = InferSchemaType<typeof contentSourceSchema>;
 export type ContentDraft = InferSchemaType<typeof contentDraftSchema>;
@@ -661,6 +704,7 @@ export type DbModels = {
   NfcCard: Model<NfcCard>;
   GameNfcCardGroupAssignment: Model<GameNfcCardGroupAssignment>;
   Guess: Model<Guess>;
+  GuessAttempt: Model<GuessAttempt>;
   PairBinding: Model<PairBinding>;
   ContentSource: Model<ContentSource>;
   ContentDraft: Model<ContentDraft>;
@@ -688,6 +732,7 @@ export function registerModels(connection: Connection): DbModels {
       gameNfcCardGroupAssignmentSchema,
     ),
     Guess: connection.model('Guess', guessSchema),
+    GuessAttempt: connection.model('GuessAttempt', guessAttemptSchema),
     PairBinding: connection.model('PairBinding', pairBindingSchema),
     ContentSource: connection.model('ContentSource', contentSourceSchema),
     ContentDraft: connection.model('ContentDraft', contentDraftSchema),

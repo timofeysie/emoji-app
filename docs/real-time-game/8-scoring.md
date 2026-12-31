@@ -184,6 +184,12 @@ When `setQuestionState` transitions a question to `"closed"`:
 }
 ```
 
+When a badge won the round (**Only one correct**,
+[only-one-correct-answer-option.md](./only-one-correct-answer-option.md)), the
+event also has `"wonBy": "<badge>"`, and each badge that never scanned has
+`"tooSlow": true` (orange X on the badge). In **Keep trying** games, a badge
+with only wrong tries shows its last try. Scoring doesn't change.
+
 ### 8a-iii — `GET /api/games/:gameId/scores`
 
 Cumulative correct counts per `pairName` for the current game:

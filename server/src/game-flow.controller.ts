@@ -6,6 +6,8 @@ import {
   GameDataRepository,
   AlreadyAnsweredError,
   GameNotActiveError,
+  QuestionNotOpenError,
+  RoundAlreadyWonError,
   type HardwareFault,
 } from './persistence/game-data.repository';
 import type { PauseReason } from './persistence/domain-types';
@@ -45,14 +47,23 @@ const createGameSchema = z.object({
   /** Off unless asked (docs/hashbrown/creating-games-with-hashbrown-improvements.md, R5). */
   autoAdvance: autoAdvanceSchema.optional(),
   revealSeconds: revealSecondsSchema.optional(),
+  /** On unless asked (docs/real-time-game/only-one-correct-answer-option.md, D1). */
+  onlyOneCorrect: z.boolean().optional(),
+  /** Off unless asked (D2). */
+  keepTrying: z.boolean().optional(),
 });
 
-/** Improvement 3, R6: either or both. */
+/** Improvement 3, R6 and only-one-correct-answer-option.md: any of them. */
 const roundSettingsSchema = z
-  .object({ autoAdvance: autoAdvanceSchema.optional(), revealSeconds: revealSecondsSchema.optional() })
+  .object({
+    autoAdvance: autoAdvanceSchema.optional(),
+    revealSeconds: revealSecondsSchema.optional(),
+    onlyOneCorrect: z.boolean().optional(),
+    keepTrying: z.boolean().optional(),
+  })
   .strict()
-  .refine((body) => body.autoAdvance !== undefined || body.revealSeconds !== undefined, {
-    message: 'Send autoAdvance, revealSeconds or both',
+  .refine((body) => Object.values(body).some((value) => value !== undefined), {
+    message: 'Send at least one setting: autoAdvance, revealSeconds, onlyOneCorrect or keepTrying',
   });
 
 const addParticipantSchema = z
@@ -501,9 +512,22 @@ export class GameFlowController {
         res.status(400).json({ error: 'Leitner games always open their rounds by themselves.' });
         return;
       }
+      if (
+        game.kind === 'leitner-solo' &&
+        (payloadResult.data.onlyOneCorrect !== undefined || payloadResult.data.keepTrying !== undefined)
+      ) {
+        res.status(400).json({ error: 'A Leitner game has one player: it has no "only one correct" or "keep trying".' });
+        return;
+      }
       await this.gameDataRepository.updateRoundSettings(gameId, payloadResult.data);
       const updated = await this.gameDataRepository.getGameDetail(gameId);
-      res.status(200).json({ ok: true, autoAdvance: updated?.autoAdvance, revealSeconds: updated?.revealSeconds });
+      res.status(200).json({
+        ok: true,
+        autoAdvance: updated?.autoAdvance,
+        revealSeconds: updated?.revealSeconds,
+        onlyOneCorrect: updated?.onlyOneCorrect,
+        keepTrying: updated?.keepTrying,
+      });
     } catch (error) {
       res.status(500).json({ error: 'Failed to update the game settings', message: String(error) });
     }
@@ -966,17 +990,29 @@ export class GameFlowController {
         slotLabel: outcome.slotLabel ?? undefined,
         cardLabel,
         isCorrect: outcome.isCorrect,
+        ...(outcome.canRetry ? { canRetry: true } : {}),
         serverTime: new Date().toISOString(),
       });
     } catch (error) {
-      const status = error instanceof GameNotActiveError || error instanceof AlreadyAnsweredError ? 409 : 400;
+      // A late scan for a won or closed round is normal play, not a fault
+      // (docs/real-time-game/only-one-correct-answer-option.md, D4).
+      const code =
+        error instanceof RoundAlreadyWonError ? 'round_won' : error instanceof QuestionNotOpenError ? 'round_closed' : undefined;
+      const status =
+        error instanceof GameNotActiveError || error instanceof AlreadyAnsweredError || code !== undefined ? 409 : 400;
       const { gameId, questionId, pairName, badgeName, cardUid, slotLabel } = result.data;
       console.log(
         `[GAME] server | guess_rejected | HTTP ${status} gameId=${gameId} questionId=${questionId} ` +
           `station=${pairName ?? '-'} badge=${badgeName ?? '-'} card=${cardUid ?? '-'} slot=${slotLabel ?? '-'} ` +
+          (code ? `code=${code} ` : '') +
           `reason=${error instanceof Error ? error.message : String(error)}`,
       );
-      res.status(status).json({ error: 'Failed to submit guess', message: String(error) });
+      res.status(status).json({
+        error: 'Failed to submit guess',
+        ...(code ? { code } : {}),
+        ...(error instanceof RoundAlreadyWonError && error.wonBy ? { wonBy: error.wonBy } : {}),
+        message: String(error),
+      });
       return;
     }
 
@@ -987,8 +1023,9 @@ export class GameFlowController {
     const { gameId, questionId } = result.data;
     const guessBadge = result.data.badgeName ?? result.data.pairName;
     try {
-      // Answering proves the badge is playing, even if its join never arrived.
-      if (outcome.guessId && guessBadge && (await this.gameDataRepository.markJoinedByGuess(gameId, guessBadge))) {
+      // Answering (or trying) proves the badge is playing, even if its join never arrived.
+      const scanned = Boolean(outcome.guessId || outcome.attemptId);
+      if (scanned && guessBadge && (await this.gameDataRepository.markJoinedByGuess(gameId, guessBadge))) {
         console.log(`[GAME] server | joined_by_guess | badge=${guessBadge} gameId=${gameId} (no join was recorded)`);
         this.badgeStateService.broadcastDashboard({
           type: 'controller.joined',
@@ -998,13 +1035,17 @@ export class GameFlowController {
           serverTime: new Date().toISOString(),
         });
       }
-      // Last joined player to answer → close so badges leave NFC-armed state.
-      if (
+      if (outcome.wonRound) {
+        // Only one correct: the first correct scan ends the round (D5).
+        await this.questionCloser.closeAndNotify(gameId, questionId, 'first_correct');
+      } else if (
+        // Last joined player to answer → close so badges leave NFC-armed state.
+        // A keep-trying try is no answer (`guessId` empty), so it never closes.
         outcome.guessId &&
         (await this.gameDataRepository.haveAllJoinedPlayersGuessed(gameId, questionId))
       ) {
         await this.questionCloser.closeAndNotify(gameId, questionId, 'all_pairs_answered');
-      } else if (outcome.guessId) {
+      } else if (scanned) {
         const status = await this.gameDataRepository.answerStatus(gameId, questionId);
         const waitingFor = status.joined.filter((badge) => !status.answered.includes(badge));
         console.log(

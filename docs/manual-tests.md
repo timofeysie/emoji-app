@@ -634,3 +634,34 @@ badge **joined** (a badge that never joined doesn't pause the game).
       `GAME:*` commands are held (`[PAUSED]` lines on the Zero), Resume
       re-syncs every badge.
 - [ ] An old Pico (no `HW:`) plays a full game with no false pauses.
+
+## 11) Only one correct and keep trying
+
+Checks for
+[`real-time-game/only-one-correct-answer-option.md`](./real-time-game/only-one-correct-answer-option.md).
+Use two stations, or one Mode 2 station, with three joined badges (A, B, C).
+The options are on the game page under **Rounds** (pause the game to change
+them).
+
+- [ ] Defaults (Only one correct on, Keep trying off): A scans the correct
+      card. A shows the blue circle and the round closes. C (never scanned)
+      shows the orange X for about 3 s, then the ready prompt. B's scans are
+      ignored. The round card says **Won by A**, and the dashboard shows
+      **Too slow** for C.
+- [ ] Defaults: B scans wrong (red X, can't scan again), then A scans
+      correct. B stays a red X, not orange.
+- [ ] A and B scan the correct card at almost the same time: exactly one wins
+      (the Zero log of the other shows `round_won`).
+- [ ] Keep trying on: B scans wrong (red X), its `?` comes back after about
+      2 s, B scans correct and wins.
+- [ ] Only one correct off, keep trying on: the round stays open until every
+      joined badge has found the correct card.
+- [ ] Both off: several badges can be correct; the round closes when all have
+      answered.
+- [ ] A game made before this change: the old rule (Only one correct is off).
+- [ ] With **Rounds open by themselves**: the orange X gives way to the
+      countdown, and the next round opens.
+- [ ] Old Pico firmware: `GAME:too_slow` is logged as unknown and the white
+      dot stays. No error.
+- [ ] Export a keep-trying game to the LRS: each wrong try is an `answered`
+      statement with `success: false` and `ext/attempt`.

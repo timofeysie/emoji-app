@@ -31,6 +31,12 @@ const ASSESSMENT_TYPE = 'http://adlnet.gov/expapi/activities/assessment';
 const EXT_GAME_ID = `${XAPI_BASE_IRI}/ext/game-id`;
 const EXT_STATION_NAME = `${XAPI_BASE_IRI}/ext/station-name`;
 const EXT_BADGE_NAME = `${XAPI_BASE_IRI}/ext/badge-name`;
+/**
+ * Which scan of the round this was for the badge (1, 2, …), on `answered`
+ * statements of badges that had wrong tries in a `keepTrying` round
+ * (docs/real-time-game/only-one-correct-answer-option.md, D8). Missing: 1.
+ */
+const EXT_ATTEMPT = `${XAPI_BASE_IRI}/ext/attempt`;
 
 /**
  * Fixed namespace for every UUID v5 this module derives (statement `id`s,
@@ -65,6 +71,11 @@ export function gameRegistration(gameId: string): string {
 
 export function answeredStatementId(gameId: string, guessId: string): string {
   return xapiUuid(`${gameId}:${guessId}:answered`);
+}
+
+/** A wrong try's `answered` statement (D8): its own seed, so it never clashes with a guess's. */
+export function answeredAttemptStatementId(gameId: string, attemptId: string): string {
+  return xapiUuid(`${gameId}:${attemptId}:attempt`);
 }
 
 /** The scorer is in the seed, so re-scoring with a new version never collides (409). */
@@ -133,7 +144,8 @@ export type XApiAnsweredStatement = {
   context: {
     registration: string;
     contextActivities: { parent: [{ id: string }]; grouping?: XApiGroupingActivity[] };
-    extensions: Record<string, string>;
+    /** Strings, and the attempt number (`ext/attempt`, D8). */
+    extensions: Record<string, string | number>;
   };
 };
 
@@ -237,6 +249,8 @@ export type BuildGameStatementsInput = {
   questions: QuestionInput[];
   /** Every `Guess` row for the game's current run — one `answered` statement each. */
   guesses: GuessInput[];
+  /** Every `GuessAttempt` (wrong try in a `keepTrying` round) — one `answered` statement each (D8). */
+  attempts?: GuessInput[];
   /** `getGameScores(gameId).scores` — one `scored` statement each. */
   scores: ScoreRow[];
   /** Every `PlayerBinding` row for the game (all badges, full history). */
@@ -326,6 +340,10 @@ export function buildAnsweredStatement(input: {
   question: QuestionInput;
   externalId: string;
   gameKind?: GameKind;
+  /** A wrong try (`GuessAttempt`), not the badge's answer: `answeredAttemptStatementId` (D8). */
+  isAttempt?: boolean;
+  /** Which scan of the round this was for the badge; set only when it had tries. */
+  attempt?: number;
 }): XApiAnsweredStatement {
   const { gameId, guess, question, externalId } = input;
   const learning = question.learning ? learningContext(question.learning, input.gameKind ?? 'class') : null;
@@ -344,7 +362,7 @@ export function buildAnsweredStatement(input: {
     : undefined;
 
   return {
-    id: answeredStatementId(gameId, guess.id),
+    id: input.isAttempt ? answeredAttemptStatementId(gameId, guess.id) : answeredStatementId(gameId, guess.id),
     actor: buildActor(externalId),
     verb: { id: ANSWERED_VERB_ID, display: { 'en-US': 'answered' } },
     object: {
@@ -377,6 +395,7 @@ export function buildAnsweredStatement(input: {
         [EXT_GAME_ID]: gameId,
         [EXT_STATION_NAME]: guess.stationName ?? guess.badgeName,
         [EXT_BADGE_NAME]: guess.badgeName,
+        ...(input.attempt !== undefined ? { [EXT_ATTEMPT]: input.attempt } : {}),
         ...(learning && question.learning
           ? {
               [EXT_SOURCE_REF]: learning.sourceRef,
@@ -602,6 +621,7 @@ export function buildScoredStatement(input: {
  */
 export function buildGameStatements(input: BuildGameStatementsInput): XApiStatement[] {
   const { game, questions, guesses, scores, playerBindings, players } = input;
+  const attempts = input.attempts ?? [];
 
   const externalIdByPlayerId = new Map(players.map((player) => [player.id, player.externalId]));
   const bindingsByBadge = new Map<string, PlayerBindingInput[]>();
@@ -615,41 +635,71 @@ export function buildGameStatements(input: BuildGameStatementsInput): XApiStatem
 
   const statements: XApiStatement[] = [];
 
-  for (const guess of guesses) {
-    const question = questionsById.get(guess.questionId);
-    if (!question) {
-      throw new Error(`Guess '${guess.id}' references unknown question '${guess.questionId}'.`);
-    }
-    const { externalId } = resolvePlayerForBadge(
-      guess.badgeName,
-      toDate(guess.createdAt),
-      bindingsByBadge,
-      externalIdByPlayerId,
+  // Each badge's scans per round in order: its wrong tries, then its answer (D8).
+  type Scan = { row: GuessInput; isAttempt: boolean };
+  const scansByRound = new Map<string, Scan[]>();
+  for (const scan of [
+    ...attempts.map((row) => ({ row, isAttempt: true })),
+    ...guesses.map((row) => ({ row, isAttempt: false })),
+  ]) {
+    const key = `${scan.row.questionId}\u0000${scan.row.badgeName}`;
+    scansByRound.set(key, [...(scansByRound.get(key) ?? []), scan]);
+  }
+
+  for (const scans of scansByRound.values()) {
+    scans.sort(
+      (a, b) =>
+        toDate(a.row.createdAt).getTime() - toDate(b.row.createdAt).getTime() ||
+        // Same instant: the try came first.
+        Number(b.isAttempt) - Number(a.isAttempt),
     );
-    const answered = buildAnsweredStatement({ gameId: game.id, guess, question, externalId, gameKind: game.kind });
-    statements.push(answered);
-    if (question.learning) {
-      for (const observation of scoreChoiceWhole(question.learning, answered.result.success)) {
-        statements.push(
-          buildAssessedStatement({
-            gameId: game.id,
-            guessId: guess.id,
-            answered,
-            learning: question.learning,
-            gameKind: game.kind,
-            observation,
-            scorer: CHOICE_WHOLE_SCORER,
-          }),
-        );
+    const hadTries = scans.some((scan) => scan.isAttempt);
+    scans.forEach(({ row: guess, isAttempt }, index) => {
+      const question = questionsById.get(guess.questionId);
+      if (!question) {
+        throw new Error(`Guess '${guess.id}' references unknown question '${guess.questionId}'.`);
       }
-    }
+      const { externalId } = resolvePlayerForBadge(
+        guess.badgeName,
+        toDate(guess.createdAt),
+        bindingsByBadge,
+        externalIdByPlayerId,
+      );
+      const answered = buildAnsweredStatement({
+        gameId: game.id,
+        guess,
+        question,
+        externalId,
+        gameKind: game.kind,
+        ...(isAttempt ? { isAttempt: true } : {}),
+        ...(hadTries ? { attempt: index + 1 } : {}),
+      });
+      statements.push(answered);
+      // One observation per badge per round, from its first scan: three wrong
+      // tries and a right answer count as one failure (D8).
+      if (question.learning && index === 0) {
+        for (const observation of scoreChoiceWhole(question.learning, answered.result.success)) {
+          statements.push(
+            buildAssessedStatement({
+              gameId: game.id,
+              guessId: guess.id,
+              answered,
+              learning: question.learning,
+              gameKind: game.kind,
+              observation,
+              scorer: CHOICE_WHOLE_SCORER,
+            }),
+          );
+        }
+      }
+    });
   }
 
   // One badge can hold several bindings over a game (swap/replacement); the
   // `scored` row aggregates the whole game, so attribute it to whoever held
   // the badge when the game ended.
   const resolveScoreAt = toDate(game.endedAt);
-  const badgesWithGuesses = new Set(guesses.map((guess) => guess.badgeName));
+  const badgesWithGuesses = new Set([...guesses, ...attempts].map((guess) => guess.badgeName));
   for (const score of scores) {
     // A bound badge that never played (didn't join, or made no guesses) and
     // has no player has nothing to report; skip it rather than block export.

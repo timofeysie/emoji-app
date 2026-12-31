@@ -72,6 +72,8 @@ export function GameDraftView() {
     optionsPerQuestion: 4,
     autoAdvance: false,
     revealSeconds: GAME_LIMITS.defaultRevealSeconds,
+    onlyOneCorrect: true,
+    keepTrying: false,
   });
   const [sourceText, setSourceText] = useState('');
   const [language, setLanguage] = useState<LanguagePair>({ target: 'ko', native: 'en' });

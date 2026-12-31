@@ -87,6 +87,12 @@ export function useGameAuthoringChatArea(userTexts: () => readonly string[]): Ch
         `Seconds each answer shows before the next round opens, ${GAME_LIMITS.minRevealSeconds}–${GAME_LIMITS.maxRevealSeconds}: ` +
           `${GAME_LIMITS.defaultRevealSeconds} unless the user asked`,
       ),
+      everyoneCanWin: s.boolean(
+        'true only if the user asked that every badge can find the correct answer; false (the first correct scan wins the round) otherwise',
+      ),
+      keepTrying: s.boolean(
+        'true only if the user asked that badges can keep guessing after a wrong answer; false (one answer per badge) otherwise',
+      ),
       draft: gameDraftSchema,
     }),
     handler: async (input) => {
@@ -106,6 +112,8 @@ export function useGameAuthoringChatArea(userTexts: () => readonly string[]): Ch
           GAME_LIMITS.minRevealSeconds,
           GAME_LIMITS.maxRevealSeconds,
         ),
+        onlyOneCorrect: !input.everyoneCanWin,
+        keepTrying: input.keepTrying,
       };
       try {
         const { draft } = await createDraft({
@@ -269,8 +277,12 @@ export function useGameAuthoringChatArea(userTexts: () => readonly string[]): Ch
       only when the user asks for a game that runs on its own ("rounds open
       by themselves", "auto-advance"), and revealSeconds (${GAME_LIMITS.minRevealSeconds}–${GAME_LIMITS.maxRevealSeconds}) only when
       they ask for a longer or shorter answer reveal; more than ${GAME_LIMITS.maxRevealSeconds} seconds
-      isn't possible, because the badge shows one digit. Both can also be
-      changed on the Draft Game page.
+      isn't possible, because the badge shows one digit. By default the
+      first badge to scan the correct card wins the round and ends it, and
+      each badge gets one answer per round. Set everyoneCanWin only when the
+      user asks that every badge can find the answer, and keepTrying only
+      when they ask that badges can keep guessing after a wrong answer. All
+      of these can also be changed on the Draft Game page.
 
       The default recipe:
       ${gameRecipe()}

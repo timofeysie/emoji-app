@@ -62,6 +62,10 @@ export const draftSettingsSchema = z
       .min(GAME_DRAFT_LIMITS.minRevealSeconds)
       .max(GAME_DRAFT_LIMITS.maxRevealSeconds)
       .default(GAME_DRAFT_LIMITS.defaultRevealSeconds),
+    /** The first correct scan wins and ends the round: on for new games (only-one-correct-answer-option.md, D1). */
+    onlyOneCorrect: z.boolean().default(true),
+    /** A wrong scan doesn't use up the badge's answer: off unless asked (D2). */
+    keepTrying: z.boolean().default(false),
   })
   .strict();
 

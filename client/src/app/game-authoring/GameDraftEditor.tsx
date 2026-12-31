@@ -205,7 +205,13 @@ function SourcePane({
 
       <RoundSettingsFields
         idPrefix="draft"
-        value={{ autoAdvance: settings.autoAdvance, revealSeconds: settings.revealSeconds }}
+        value={{
+          autoAdvance: settings.autoAdvance,
+          revealSeconds: settings.revealSeconds,
+          // Drafts from older servers have neither: the new-game defaults.
+          onlyOneCorrect: settings.onlyOneCorrect ?? true,
+          keepTrying: settings.keepTrying ?? false,
+        }}
         disabled={readOnly}
         onChange={(round) => onSettingsChange({ ...settings, ...round })}
       />

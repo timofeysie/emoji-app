@@ -152,6 +152,8 @@ export class ContentDraftsController {
             // A duplicate runs like its original (Improvement 3, R4).
             autoAdvance: game.autoAdvance,
             revealSeconds: game.revealSeconds,
+            onlyOneCorrect: game.onlyOneCorrect,
+            keepTrying: game.keepTrying,
             questionCount: Math.max(1, copied.questions.length),
             optionsPerQuestion: Math.min(GAME_DRAFT_LIMITS.maxOptions, Math.max(GAME_DRAFT_LIMITS.minOptions, widest)),
           },
@@ -367,6 +369,8 @@ export class ContentDraftsController {
         questions: gameDraftQuestions(payload.data),
         autoAdvance: draft.settings.autoAdvance,
         revealSeconds: draft.settings.revealSeconds,
+        onlyOneCorrect: draft.settings.onlyOneCorrect,
+        keepTrying: draft.settings.keepTrying,
       });
       const accepted = await this.drafts.updateDraft({
         draftId,

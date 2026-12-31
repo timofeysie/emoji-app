@@ -1,6 +1,6 @@
 import type { Response } from 'express';
 import { GameFlowController } from './game-flow.controller';
-import { GameDataRepository, GameNotActiveError } from './persistence/game-data.repository';
+import { GameDataRepository, GameNotActiveError, QuestionNotOpenError, RoundAlreadyWonError } from './persistence/game-data.repository';
 import { BadgeStateService } from './badge-state.service';
 import { NfcCardService } from './nfc-card.service';
 import { GameExportService } from './xapi/game-export.service';
@@ -97,6 +97,8 @@ describe('GameFlowController', () => {
       exportAttemptedAt: null,
       autoAdvance: false,
       revealSeconds: 5,
+      onlyOneCorrect: false,
+      keepTrying: false,
       state: 'lobby',
       createdAt: new Date().toISOString(),
       startedAt: null,
@@ -260,6 +262,8 @@ describe('GameFlowController', () => {
       exportAttemptedAt: null,
       autoAdvance: false,
       revealSeconds: 5,
+      onlyOneCorrect: false,
+      keepTrying: false,
       state: 'active',
       createdAt: new Date().toISOString(),
       startedAt: new Date().toISOString(),
@@ -293,6 +297,8 @@ describe('GameFlowController', () => {
       exportAttemptedAt: null,
       autoAdvance: false,
       revealSeconds: 5,
+      onlyOneCorrect: false,
+      keepTrying: false,
       state: 'active',
       createdAt: new Date().toISOString(),
       startedAt: new Date().toISOString(),
@@ -374,6 +380,8 @@ describe('GameFlowController', () => {
       exportAttemptedAt: null,
       autoAdvance: false,
       revealSeconds: 5,
+      onlyOneCorrect: false,
+      keepTrying: false,
       state: 'active',
       createdAt: new Date().toISOString(),
       startedAt: new Date().toISOString(),
@@ -486,6 +494,8 @@ describe('GameFlowController', () => {
       exportAttemptedAt: null,
       autoAdvance: false,
       revealSeconds: 5,
+      onlyOneCorrect: false,
+      keepTrying: false,
       state: 'active',
       createdAt: new Date().toISOString(),
       startedAt: new Date().toISOString(),
@@ -603,6 +613,8 @@ describe('GameFlowController', () => {
       exportAttemptedAt: null,
       autoAdvance: false,
       revealSeconds: 5,
+      onlyOneCorrect: false,
+      keepTrying: false,
       state: 'active',
       createdAt: new Date().toISOString(),
       startedAt: new Date().toISOString(),
@@ -873,6 +885,8 @@ describe('GameFlowController', () => {
       exportAttemptedAt: null,
       autoAdvance: false,
       revealSeconds: 5,
+      onlyOneCorrect: false,
+      keepTrying: false,
       state: 'active',
       createdAt: new Date().toISOString(),
       startedAt: new Date().toISOString(),
@@ -1007,6 +1021,8 @@ describe('GameFlowController', () => {
       state: 'ready',
       autoAdvance: false,
       revealSeconds: 5,
+      onlyOneCorrect: false,
+      keepTrying: false,
       questions: [],
       boundPairs: [],
       ...overrides,
@@ -1025,7 +1041,26 @@ describe('GameFlowController', () => {
       const { status, body } = await post({ autoAdvance: true, revealSeconds: 8 });
       expect(status).toBe(200);
       expect(repository.updateRoundSettings).toHaveBeenCalledWith(GAME, { autoAdvance: true, revealSeconds: 8 });
-      expect(body).toEqual({ ok: true, autoAdvance: true, revealSeconds: 8 });
+      expect(body).toEqual({ ok: true, autoAdvance: true, revealSeconds: 8, onlyOneCorrect: false, keepTrying: false });
+    });
+
+    it('changes "only one correct" and "keep trying" (only-one-correct-answer-option.md)', async () => {
+      repository.getGameDetail
+        .mockResolvedValueOnce(stored() as never)
+        .mockResolvedValueOnce(stored({ onlyOneCorrect: true, keepTrying: true }) as never);
+      const { status, body } = await post({ onlyOneCorrect: true, keepTrying: true });
+      expect(status).toBe(200);
+      expect(repository.updateRoundSettings).toHaveBeenCalledWith(GAME, { onlyOneCorrect: true, keepTrying: true });
+      expect(body).toMatchObject({ onlyOneCorrect: true, keepTrying: true });
+    });
+
+    it('refuses "only one correct" and "keep trying" while the game is active, and on a Leitner game', async () => {
+      repository.getGameDetail.mockResolvedValue(stored({ state: 'active' }) as never);
+      expect((await post({ onlyOneCorrect: false })).status).toBe(409);
+      repository.getGameDetail.mockResolvedValue(stored({ kind: 'leitner-solo' }) as never);
+      expect((await post({ onlyOneCorrect: true })).status).toBe(400);
+      expect((await post({ keepTrying: true })).status).toBe(400);
+      expect(repository.updateRoundSettings).not.toHaveBeenCalled();
     });
 
     it('refuses an active game, autoAdvance on a Leitner game, a reveal the badge cannot show, and an empty body', async () => {
@@ -1040,6 +1075,119 @@ describe('GameFlowController', () => {
       expect((await post({ revealSeconds: 10 })).status).toBe(400);
       expect((await post({})).status).toBe(400);
       expect(repository.updateRoundSettings).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  /** docs/real-time-game/only-one-correct-answer-option.md, D4–D5. */
+  describe('POST /api/guesses — only one correct and keep trying', () => {
+    const scan = {
+      gameId: '507f1f77bcf86cd799439017',
+      questionId: '507f1f77bcf86cd799439018',
+      pairName: 'green',
+      badgeName: 'green',
+      cardUid: '5B:6F:B8:08',
+      slotLabel: 'A' as const,
+    };
+    const correct = {
+      guessId: '507f1f77bcf86cd799439020',
+      answerOptionId: '507f1f77bcf86cd799439021',
+      slotLabel: 'A',
+      isCorrect: true,
+      cardLabel: 'A',
+      gameTitle: 'Demo Night',
+    };
+
+    beforeEach(() => {
+      repository.getStationNamesByGameId.mockResolvedValue(['green']);
+      repository.computeQuestionResult.mockResolvedValue({
+        gameId: scan.gameId,
+        questionId: scan.questionId,
+        correctSlotLabel: 'A',
+        wonBy: 'green',
+        results: [],
+      });
+    });
+
+    it('replies 201, then ends the round when the scan won it', async () => {
+      const res = createResponseMock();
+      repository.submitGuess.mockResolvedValue({ ...correct, wonRound: true });
+
+      await controller.submitGuess(scan, res as unknown as Response);
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ wonRound: true }));
+      expect(repository.setQuestionState).toHaveBeenCalledWith(
+        expect.objectContaining({ questionId: scan.questionId, state: 'closed' }),
+      );
+      expect(badgeStateService.sendToPairNames).toHaveBeenCalledWith(
+        ['green'],
+        expect.objectContaining({ type: 'question.closed', reason: 'first_correct', wonBy: 'green' }),
+      );
+      // Won: no need to ask whether everyone answered.
+      expect(repository.haveAllJoinedPlayersGuessed).not.toHaveBeenCalled();
+    });
+
+    it('refuses a scan for a round another badge won with 409 round_won', async () => {
+      const res = createResponseMock();
+      repository.submitGuess.mockRejectedValue(new RoundAlreadyWonError('white'));
+
+      await controller.submitGuess(scan, res as unknown as Response);
+
+      expect(res.status).toHaveBeenCalledWith(409);
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ code: 'round_won', wonBy: 'white' }));
+      expect(repository.setQuestionState).not.toHaveBeenCalled();
+    });
+
+    it('refuses a scan for a closed round with 409 round_closed', async () => {
+      const res = createResponseMock();
+      repository.submitGuess.mockRejectedValue(new QuestionNotOpenError());
+
+      await controller.submitGuess(scan, res as unknown as Response);
+
+      expect(res.status).toHaveBeenCalledWith(409);
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ code: 'round_closed' }));
+    });
+
+    it('keeps the round open after a wrong try, and tells the badge it can scan again', async () => {
+      const res = createResponseMock();
+      repository.submitGuess.mockResolvedValue({
+        ...correct,
+        guessId: '',
+        attemptId: '507f1f77bcf86cd799439022',
+        slotLabel: 'B',
+        isCorrect: false,
+        canRetry: true,
+      });
+      repository.haveAllJoinedPlayersGuessed.mockResolvedValue(true);
+
+      await controller.submitGuess({ ...scan, slotLabel: 'B' }, res as unknown as Response);
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ canRetry: true, isCorrect: false }));
+      expect(badgeStateService.broadcastDashboard).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'nfc.tagged', canRetry: true }),
+      );
+      expect(repository.markJoinedByGuess).toHaveBeenCalledWith(scan.gameId, 'green');
+      expect(repository.setQuestionState).not.toHaveBeenCalled();
+    });
+
+    it('still closes on all answered when the round was not won', async () => {
+      const res = createResponseMock();
+      repository.submitGuess.mockResolvedValue({ ...correct, isCorrect: false, slotLabel: 'B' });
+      repository.haveAllJoinedPlayersGuessed.mockResolvedValue(true);
+      repository.computeQuestionResult.mockResolvedValue({
+        gameId: scan.gameId,
+        questionId: scan.questionId,
+        correctSlotLabel: 'A',
+        results: [],
+      });
+
+      await controller.submitGuess(scan, res as unknown as Response);
+
+      expect(badgeStateService.sendToPairNames).toHaveBeenCalledWith(
+        ['green'],
+        expect.objectContaining({ type: 'question.closed', reason: 'all_pairs_answered' }),
+      );
     });
   });
 
@@ -1192,6 +1340,8 @@ describe('GameFlowController', () => {
         exportAttemptedAt: null,
         autoAdvance: true,
         revealSeconds: 5,
+        onlyOneCorrect: false,
+        keepTrying: false,
         state: 'active' as const,
         createdAt: new Date().toISOString(),
         startedAt: null,
@@ -1231,6 +1381,8 @@ describe('GameFlowController', () => {
         exportAttemptedAt: null,
         autoAdvance,
         revealSeconds: 5,
+        onlyOneCorrect: false,
+        keepTrying: false,
         state: 'active' as const,
         createdAt: '2026-12-27T09:00:00.000Z',
         startedAt: null,
@@ -1348,6 +1500,8 @@ describe('GameFlowController', () => {
         exportAttemptedAt: null,
         autoAdvance: true,
         revealSeconds: 5,
+        onlyOneCorrect: false,
+        keepTrying: false,
         state: 'completed' as const,
         createdAt: new Date().toISOString(),
         startedAt: null,

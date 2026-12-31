@@ -100,6 +100,7 @@ export class GameExportService {
         game: { id: game.id, title: game.title, kind: game.kind, startedAt: game.startedAt, endedAt: game.endedAt },
         questions: game.questions,
         guesses: game.guesses,
+        attempts: game.attempts,
         scores,
         playerBindings: bindings.map((b) => ({
           badgeName: b.badgeName,

@@ -2,7 +2,11 @@ import type { GameDataRepository } from './persistence/game-data.repository';
 import type { BadgeStateService } from './badge-state.service';
 import { advancesByItself, type RoundFlowService } from './games/round-flow.service';
 
-export type CloseReason = 'referee' | 'all_pairs_answered' | 'player_removed';
+/**
+ * Why a round closed. `first_correct`: a badge's correct scan won the round
+ * (`onlyOneCorrect`, docs/real-time-game/only-one-correct-answer-option.md).
+ */
+export type CloseReason = 'referee' | 'all_pairs_answered' | 'player_removed' | 'first_correct';
 
 /** Closes questions and broadcasts question.closed + question.result. */
 export class QuestionCloser {
@@ -22,6 +26,9 @@ export class QuestionCloser {
     await this.gameDataRepository.resetPairReadiness(gameId);
 
     const serverTime = new Date().toISOString();
+    // Who won (and so who was too slow) comes with the result; both events carry it (D6).
+    const result = await this.gameDataRepository.computeQuestionResult(gameId, questionId);
+    const wonBy = result.wonBy;
     const stationNames = await this.gameDataRepository.getStationNamesByGameId(gameId);
     const gameDetail = await this.gameDataRepository.getGameDetail(gameId);
     const gameTitle = gameDetail?.title;
@@ -41,6 +48,8 @@ export class QuestionCloser {
       ...(gameTitle ? { gameTitle } : {}),
       questionId,
       isFinalRound,
+      reason,
+      ...(wonBy ? { wonBy } : {}),
       // Continuous flow: the next round opens by itself (question.countdown
       // follows), so controllers skip the ready / wait prompt.
       ...(gameDetail && advancesByItself(gameDetail) && this.roundFlow ? { autoNext: true } : {}),
@@ -50,7 +59,7 @@ export class QuestionCloser {
     console.log(
       `[GAME] server | question_closed | Question closed | questionId=${questionId}${
         gameTitle ? ` game="${gameTitle}"` : ''
-      } reason=${reason}`,
+      } reason=${reason}${wonBy ? ` wonBy=${wonBy}` : ''}`,
     );
 
     this.badgeStateService.broadcastDashboard(questionEvent);
@@ -58,14 +67,17 @@ export class QuestionCloser {
       this.badgeStateService.sendToPairNames(stationNames, questionEvent);
     }
 
-    const result = await this.gameDataRepository.computeQuestionResult(gameId, questionId);
     const resultEvent = {
       type: 'question.result' as const,
       ...result,
       serverTime,
     };
     console.log(
-      `[GAME] server | question_closed | Question closed | question.result players=${result.results.length} correctSlot=${result.correctSlotLabel}`,
+      `[GAME] server | question_closed | Question closed | question.result players=${result.results.length} correctSlot=${result.correctSlotLabel}` +
+        (wonBy ? ` wonBy=${wonBy}` : '') +
+        (result.results.some((row) => row.tooSlow)
+          ? ` tooSlow=[${result.results.filter((row) => row.tooSlow).map((row) => row.badgeName).join(',')}]`
+          : ''),
     );
     this.badgeStateService.broadcastDashboard(resultEvent);
     if (stationNames.length > 0) {

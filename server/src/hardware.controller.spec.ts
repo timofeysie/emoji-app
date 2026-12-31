@@ -34,6 +34,8 @@ function detail(overrides: Partial<GameDetail> = {}): GameDetail {
     exportAttemptedAt: null,
     autoAdvance: false,
     revealSeconds: 5,
+    onlyOneCorrect: false,
+    keepTrying: false,
     createdAt: '2026-12-27T09:00:00.000Z',
     startedAt: '2026-12-27T09:00:00.000Z',
     endedAt: null,

@@ -303,6 +303,8 @@ badge where they differ.
 | Card scanned (`card_scanned`) | Green 4×4 outline while the guess response is pending | Holds the question or result display | Referee and dashboard receive `nfc.tagged`; the round closes automatically after every bound pair guesses |
 | Correct (`correct`) | Blue filled circle | Blue filled circle | Dashboard and result UI use a blue Circle |
 | Wrong (`wrong`) | Red X | Red X | Dashboard and result UI use a red X |
+| Wrong try, keep trying (`wrong`) | Red X for 2 s, then the question mark again with NFC on | Red X for 2 s, then the question mark | Dashboard chip says `Trying again` |
+| Too slow (`too_slow`) | Orange X for 3 s after another badge won the round, then the between-round display | Orange X for 3 s | Dashboard uses an orange X and an orange `Too slow` chip; the referee's round card says `Won by <badge>` |
 | Between-round prompt (`ready_prompt`) | Green 2×2 top-right and red 2×2 bottom-right | White 2×2 centre; `KEY1 READY  KEY3 WAIT` | Player view says `Ready for round X?`; pair chips in player and referee views show `?` while awaiting a response |
 | Ready for next round (`ready`) | Green 2×2 top-right | White 2×2 centre; `READY` | Pair chips show a green check and `ready` |
 | Wait before next round (`wait`) | Red 2×2 bottom-right | White 2×2 centre; `WAIT` | Pair chips show a red X and `wait` |
@@ -392,6 +394,11 @@ Referee (app)              Server             Zero               Pico
 - Later questions stay hidden from the player view until the referee opens them.
 - The server automatically closes a round after every joined player submits a
   guess.
+- **Only one correct** (on for new games): the first correct scan wins the
+  round and closes it (reason `first_correct`). Other badges' scans are refused
+  with 409 `round_won`, and badges that never scanned get the orange X.
+  **Keep trying** (off by default): a wrong scan doesn't use up the badge's
+  answer. See [only-one-correct-answer-option.md](./only-one-correct-answer-option.md).
 - Ready and wait responses are persisted on `pairBindings` and broadcast to the
   player and referee views.
 - Only one question can be open at a time.

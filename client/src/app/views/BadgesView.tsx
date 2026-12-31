@@ -119,6 +119,8 @@ type WsEnvelope =
       slotLabel?: string;
       cardLabel?: string;
       isCorrect?: boolean;
+      /** A wrong try: the badge can scan again (keepTrying). */
+      canRetry?: boolean;
       serverTime: string;
     }
   | {
@@ -133,6 +135,10 @@ type WsEnvelope =
       gameId: string;
       gameTitle?: string;
       questionId: string;
+      /** Why it closed: `first_correct` when a badge won it (onlyOneCorrect). */
+      reason?: string;
+      /** The badge whose correct scan won the round. */
+      wonBy?: string;
       serverTime: string;
     }
   | {
@@ -147,7 +153,11 @@ type WsEnvelope =
         badgeName?: string;
         slotLabel: string | null;
         isCorrect: boolean;
+        /** The round was won by another badge before this one scanned. */
+        tooSlow?: boolean;
       }>;
+      /** The badge whose correct scan won the round. */
+      wonBy?: string;
       serverTime: string;
     };
 
@@ -177,6 +187,8 @@ type NfcTagEvent = {
   cardUid?: string;
   slotLabel?: string;
   isCorrect?: boolean;
+  /** A wrong try: the badge can scan again (keepTrying). */
+  canRetry?: boolean;
   serverTime: string;
 };
 
@@ -813,6 +825,7 @@ function SlotNfcChip({ nfcEvent, correct }: { nfcEvent: NfcTagEvent; correct?: b
       <ScanLine className="h-2.5 w-2.5" strokeWidth={2} aria-hidden />
       NFC
       {nfcEvent.slotLabel ? ` · ${nfcEvent.slotLabel}` : ''}
+      {correct === false && nfcEvent.canRetry ? ' · Trying again' : ''}
     </motion.span>
   );
 }
@@ -1019,6 +1032,13 @@ function formatShortTime(ts?: string): string {
 }
 
 function ResultChip({ result }: { result: QuestionResultEntry }) {
+  if (result.tooSlow) {
+    return (
+      <span className="rounded bg-orange-50 px-1 py-0.5 text-[10px] font-medium text-orange-700">
+        ✗ Too slow
+      </span>
+    );
+  }
   if (result.slotLabel == null) {
     return (
       <span className="rounded bg-muted px-1 py-0.5 text-[10px] text-muted-foreground">
@@ -1030,12 +1050,14 @@ function ResultChip({ result }: { result: QuestionResultEntry }) {
     return (
       <span className="rounded bg-blue-50 px-1 py-0.5 text-[10px] font-medium text-blue-700">
         ✓ {result.slotLabel}
+        {result.wonRound ? ' · Won the round' : ''}
       </span>
     );
   }
   return (
     <span className="rounded bg-red-50 px-1 py-0.5 text-[10px] font-medium text-red-700">
       ✗ {result.slotLabel}
+      {result.canRetry ? ' · Trying again' : ''}
     </span>
   );
 }
@@ -1109,6 +1131,7 @@ function BadgeCardGameSection({
               result={{
                 slotLabel: nfcEvent.slotLabel ?? null,
                 isCorrect: answerByPair[pairName],
+                canRetry: nfcEvent.canRetry,
               }}
             />
           )}
@@ -1462,7 +1485,10 @@ export const BadgesView = () => {
           setQuestionPhase('closed');
           logGameState(
             'question_closed',
-            `WS question.closed questionId=${message.questionId} ${refFor(message.gameId, message.gameTitle)} icon=book-alert`,
+            `WS question.closed questionId=${message.questionId}` +
+              (message.reason ? ` reason=${message.reason}` : '') +
+              (message.wonBy ? ` wonBy=${message.wonBy}` : '') +
+              ` ${refFor(message.gameId, message.gameTitle)} icon=book-alert`,
           );
           return;
         }
@@ -1475,6 +1501,8 @@ export const BadgesView = () => {
             next[player] = {
               slotLabel: row.slotLabel,
               isCorrect: row.isCorrect,
+              ...(row.tooSlow ? { tooSlow: true } : {}),
+              ...(message.wonBy && message.wonBy === player ? { wonRound: true } : {}),
             };
             nextAnswers[player] = row.slotLabel != null ? row.isCorrect : false;
           }
@@ -1485,7 +1513,12 @@ export const BadgesView = () => {
             const player = playerNameOf(row) ?? row.pairName;
             const stationRef =
               row.stationName && row.stationName !== player ? ` station=${row.stationName}` : '';
-            if (row.slotLabel == null) {
+            if (row.tooSlow) {
+              logGameState(
+                'too_slow',
+                `WS question.result player=${player}${stationRef} won by ${message.wonBy ?? '?'} ${gameRef}`,
+              );
+            } else if (row.slotLabel == null) {
               logGameState(
                 'wrong',
                 `WS question.result player=${player}${stationRef} no guess ${gameRef}`,
@@ -1515,6 +1548,7 @@ export const BadgesView = () => {
                 cardUid: message.cardUid,
                 slotLabel: message.slotLabel,
                 isCorrect: message.isCorrect,
+                canRetry: message.canRetry,
                 serverTime: message.serverTime,
               },
             }));

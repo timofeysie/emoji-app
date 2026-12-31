@@ -22,6 +22,8 @@ export type GameVisualState =
   | 'question_open'
   | 'correct'
   | 'wrong'
+  /** Another badge won the round before this one scanned (orange X). */
+  | 'too_slow'
   | 'question_closed'
   | 'completed'
   | 'winner'
@@ -39,6 +41,8 @@ export const GAME_STATE_ICONS: Record<GameVisualState, LucideIcon> = {
   correct: Circle,
   // Platform: red X
   wrong: X,
+  // Platform: orange X (only-one-correct-answer-option.md)
+  too_slow: X,
   question_closed: BookAlert,
   completed: Sparkles,
   // Lucide `Podium` is not in 0.577 yet — Trophy stands in until we bump further.
@@ -55,6 +59,7 @@ export const GAME_STATE_SHORT_LABELS: Record<GameVisualState, string> = {
   question_open: 'Question open',
   correct: 'Correct',
   wrong: 'Wrong',
+  too_slow: 'Too slow',
   question_closed: 'Question closed',
   completed: 'Game over',
   winner: 'Winner',
@@ -66,6 +71,7 @@ export const GAME_STATE_ICON_CLASS: Partial<Record<GameVisualState, string>> = {
   // Filled glyphs so correct/wrong/active are unmistakable at card size.
   correct: 'text-blue-500 fill-blue-500',
   wrong: 'text-red-500',
+  too_slow: 'text-orange-500',
   ready: 'text-emerald-600',
   lobby: 'text-amber-500',
   lobby_joined: 'text-amber-600',
@@ -79,6 +85,12 @@ export const GAME_STATE_ICON_CLASS: Partial<Record<GameVisualState, string>> = {
 export type QuestionResultEntry = {
   slotLabel: string | null;
   isCorrect: boolean;
+  /** Another badge won the round and this one never scanned. */
+  tooSlow?: boolean;
+  /** This badge's correct scan won the round (onlyOneCorrect). */
+  wonRound?: boolean;
+  /** A wrong try; the badge can scan again (keepTrying). */
+  canRetry?: boolean;
 };
 
 /**
@@ -121,6 +133,9 @@ export function resolvePairVisualState(input: {
   }
 
   if (gameState === 'active' || gameState === 'paused') {
+    // Too slow comes with the result, after the round closed; it wins over
+    // the "no answer" wrong the result also records.
+    if (result?.tooSlow) return 'too_slow';
     // Answer outcome wins over phase — including after auto-close, while the
     // green "active" square must not replace a red X / blue circle.
     if (typeof nfcIsCorrect === 'boolean') {

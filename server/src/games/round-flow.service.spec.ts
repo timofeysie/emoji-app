@@ -17,6 +17,8 @@ function detail(overrides: Partial<GameDetail> = {}): GameDetail {
     // As getGameDetail reports it: Leitner games always advance.
     autoAdvance: true,
     revealSeconds: 5,
+    onlyOneCorrect: false,
+    keepTrying: false,
     createdAt: '2026-10-24T09:00:00.000Z',
     startedAt: '2026-10-24T09:00:00.000Z',
     endedAt: null,

@@ -100,6 +100,10 @@ function toDraftRecord(draft: LeanDraft): ContentDraftRecord {
       // Drafts saved before Improvement 3 have neither.
       autoAdvance: draft.settings.autoAdvance ?? false,
       revealSeconds: draft.settings.revealSeconds ?? REVEAL_SECONDS.default,
+      // Drafts saved before these options: the defaults for a new game
+      // (docs/real-time-game/only-one-correct-answer-option.md, D1–D2).
+      onlyOneCorrect: draft.settings.onlyOneCorrect ?? true,
+      keepTrying: draft.settings.keepTrying ?? false,
     },
     problems: (draft.problems ?? []).map(({ path, message }) => ({ path, message })),
     status: draft.status as ContentDraftStatus,
