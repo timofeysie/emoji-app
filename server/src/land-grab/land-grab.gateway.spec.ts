@@ -126,6 +126,49 @@ describe('WebSocket paths', () => {
     expect(await client.closed).toBe(1008);
   });
 
+  it('hangs up on a client that floods the lobby, and frees its place', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const watcher = open(LAND_GRAB_WS_PATH);
+    const flooder = open(LAND_GRAB_WS_PATH);
+    await Promise.all([watcher.opened, flooder.opened]);
+    watcher.send(hello);
+    await watcher.next(ofType('lg.welcome'));
+    flooder.send(hello);
+    for (let i = 0; i < 500; i++) {
+      flooder.send({ type: 'lg.join', name: 'Flood', avatar: null });
+      flooder.send({ type: 'lg.leave' });
+    }
+    await flooder.closed;
+    // The server may notice the hang-up just after the client does.
+    while (games.get('g1')!.info().players.length > 0) await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(watcher.socket.readyState).toBe(WebSocket.OPEN);
+    expect(watcher.received.length).toBeLessThan(200);
+  });
+
+  it('hangs up on a client that stops reading', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const stalled = open(LAND_GRAB_WS_PATH);
+    await stalled.opened;
+    stalled.send(hello);
+    await stalled.next(ofType('lg.welcome'));
+    stalled.socket.pause();
+    const [serverSide] = wsServers[1].clients;
+    const closed = new Promise((resolve) => serverSide.once('close', resolve));
+
+    const game = games.get('g1')!;
+    const busy = { bufferedAmount: 0, send: () => undefined, terminate: () => undefined };
+    game.connect(busy);
+    const avatar = new Array<string>(64).fill('#aabbcc');
+    // Straight to the game, past the message limit, until the real socket's queue is full.
+    for (let i = 0; i < 20_000 && serverSide.readyState === WebSocket.OPEN; i++) {
+      game.join(busy, 'Busy', avatar);
+      game.leave(busy);
+    }
+    expect(serverSide.readyState).not.toBe(WebSocket.OPEN);
+    expect(serverSide.bufferedAmount).toBeLessThan(2 * 1024 * 1024);
+    await closed;
+  });
+
   it('survives an oversized message', async () => {
     jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     const client = open(LAND_GRAB_WS_PATH);

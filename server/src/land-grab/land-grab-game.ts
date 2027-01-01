@@ -33,6 +33,8 @@ export type GameClient = {
   send(text: string): void;
   /** Bytes queued but not yet sent. */
   readonly bufferedAmount: number;
+  /** Hang up at once, dropping whatever is queued. The owner then calls `disconnect`. */
+  terminate(): void;
 };
 
 /** Runs rounds without a referee, for testing until step 3 adds one. */
@@ -48,9 +50,27 @@ export type LandGrabGameOptions = { id: string; name: string; autoRun?: AutoRun 
 /** Past this, a client gets no ticks until it catches up, then one snapshot. */
 export const MAX_BUFFERED_BYTES = 256 * 1024;
 
+/** Past this, a client is cut off: other messages can't be skipped, and would pile up in memory. */
+export const DISCONNECT_BUFFERED_BYTES = 1024 * 1024;
+
+/**
+ * Messages a client may send: this many at once (a stalled network delivers a
+ * backlog together), refilled at this rate. Far more than steering needs.
+ */
+export const MESSAGE_BURST = 60;
+export const MESSAGES_PER_SECOND = 30;
+
 const BOT_TYPES: BotType[] = ['invader', 'rambler', 'surveyor'];
 
-type Connection = { playerId: string | null; missedTicks: boolean };
+type Connection = {
+  playerId: string | null;
+  missedTicks: boolean;
+  /** Messages it may still send now, as of `allowanceAt`. */
+  allowance: number;
+  allowanceAt: number;
+  /** Cut off, and waiting for its `disconnect`. */
+  dropped: boolean;
+};
 
 /**
  * One multiplayer game: its connections, its roster and its tick loop. The rules
@@ -86,7 +106,13 @@ export class LandGrabGame {
   }
 
   connect(client: GameClient): void {
-    this.connections.set(client, { playerId: null, missedTicks: false });
+    this.connections.set(client, {
+      playerId: null,
+      missedTicks: false,
+      allowance: MESSAGE_BURST,
+      allowanceAt: performance.now(),
+      dropped: false,
+    });
     this.send(client, { type: 'lg.welcome', tickMs: TICK_MS, game: this.info() });
     if (this.state && this.phase === 'playing') {
       this.send(client, this.snapshot(this.state));
@@ -96,6 +122,22 @@ export class LandGrabGame {
   disconnect(client: GameClient): void {
     this.leave(client);
     this.connections.delete(client);
+  }
+
+  /** Count one message from a client. False, and the client is cut off, once it sends too many. */
+  allowMessage(client: GameClient): boolean {
+    const connection = this.connections.get(client);
+    if (!connection || connection.dropped) return false;
+    const now = performance.now();
+    const refill = ((now - connection.allowanceAt) / 1000) * MESSAGES_PER_SECOND;
+    connection.allowance = Math.min(MESSAGE_BURST, connection.allowance + refill);
+    connection.allowanceAt = now;
+    if (connection.allowance < 1) {
+      this.drop(client, connection, 'too_many_messages');
+      return false;
+    }
+    connection.allowance -= 1;
+    return true;
   }
 
   /** Take a place in the lobby. Returns why not, or null once joined. */
@@ -293,13 +335,13 @@ export class LandGrabGame {
   private broadcastTick(state: GameState, message: ServerMessage): void {
     const text = JSON.stringify(message);
     for (const [client, connection] of this.connections) {
-      if (client.bufferedAmount > MAX_BUFFERED_BYTES) {
+      if (client.bufferedAmount > MAX_BUFFERED_BYTES && client.bufferedAmount <= DISCONNECT_BUFFERED_BYTES) {
         connection.missedTicks = true;
       } else if (connection.missedTicks) {
         connection.missedTicks = false;
         this.send(client, this.snapshot(state));
       } else {
-        client.send(text);
+        this.deliver(client, text);
       }
     }
   }
@@ -310,11 +352,29 @@ export class LandGrabGame {
 
   private broadcast(message: ServerMessage): void {
     const text = JSON.stringify(message);
-    for (const client of this.connections.keys()) client.send(text);
+    for (const client of this.connections.keys()) this.deliver(client, text);
   }
 
   private send(client: GameClient, message: ServerMessage): void {
-    client.send(JSON.stringify(message));
+    this.deliver(client, JSON.stringify(message));
+  }
+
+  /** Every message goes out through here, so no client's queue can grow without limit. */
+  private deliver(client: GameClient, text: string): void {
+    const connection = this.connections.get(client);
+    if (!connection || connection.dropped) return;
+    if (client.bufferedAmount > DISCONNECT_BUFFERED_BYTES) {
+      this.drop(client, connection, 'not_reading');
+    } else {
+      client.send(text);
+    }
+  }
+
+  /** Its place is freed by `disconnect`, not here: that broadcasts, and may be mid-broadcast now. */
+  private drop(client: GameClient, connection: Connection, reason: string): void {
+    connection.dropped = true;
+    console.warn(`[LANDGRAB] server | client_dropped | gameId=${this.id} reason=${reason}`);
+    client.terminate();
   }
 }
 

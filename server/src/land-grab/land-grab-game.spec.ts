@@ -1,12 +1,20 @@
 import * as core from '@emoji-app/land-grab-core';
 import { applyRuns, serverMessageSchema, type ServerMessage } from '@emoji-app/land-grab-protocol';
-import { LandGrabGame, MAX_BUFFERED_BYTES, type AutoRun } from './land-grab-game';
+import {
+  DISCONNECT_BUFFERED_BYTES,
+  LandGrabGame,
+  MAX_BUFFERED_BYTES,
+  MESSAGE_BURST,
+  MESSAGES_PER_SECOND,
+  type AutoRun,
+} from './land-grab-game';
 
 const { TICK_MS } = core;
 
 class FakeClient {
   bufferedAmount = 0;
   messages: ServerMessage[] = [];
+  terminate = jest.fn();
 
   send(text: string): void {
     this.messages.push(serverMessageSchema.parse(JSON.parse(text)));
@@ -192,6 +200,63 @@ describe('LandGrabGame round', () => {
     jest.advanceTimersByTime(TICK_MS * 2);
     expect(ada.last('lg.snapshot').tick).toBe(4);
     expect(ada.all('lg.tick').map((t) => t.tick)).toEqual([5]);
+  });
+});
+
+describe('LandGrabGame limits', () => {
+  beforeEach(() => jest.spyOn(console, 'warn').mockImplementation(() => undefined));
+
+  it('cuts off a client that stops reading, once, and keeps serving the others', () => {
+    newGame();
+    const stalled = joined('Stalled');
+    const ada = joined('Ada');
+    const before = stalled.messages.length;
+
+    stalled.bufferedAmount = DISCONNECT_BUFFERED_BYTES;
+    const bo = joined('Bo');
+    expect(stalled.terminate).not.toHaveBeenCalled();
+    expect(stalled.messages).toHaveLength(before + 1);
+
+    stalled.bufferedAmount += 1;
+    game.leave(bo);
+    game.leave(ada);
+    expect(stalled.terminate).toHaveBeenCalledTimes(1);
+    expect(stalled.messages).toHaveLength(before + 1);
+    expect(ada.terminate).not.toHaveBeenCalled();
+
+    game.disconnect(stalled);
+    expect(ada.last('lg.game').game.players).toEqual([]);
+  });
+
+  it('cuts off a stalled client on a tick too', () => {
+    newGame();
+    const ada = joined();
+    game.start();
+    ada.bufferedAmount = DISCONNECT_BUFFERED_BYTES + 1;
+    jest.advanceTimersByTime(TICK_MS);
+    expect(ada.terminate).toHaveBeenCalledTimes(1);
+  });
+
+  it('cuts off only the client that sends too much', () => {
+    newGame();
+    const ada = connected();
+    const bo = connected();
+    for (let i = 0; i < MESSAGE_BURST; i++) expect(game.allowMessage(ada)).toBe(true);
+    expect(game.allowMessage(ada)).toBe(false);
+    expect(ada.terminate).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(10_000);
+    expect(game.allowMessage(ada)).toBe(false); // for good, not until it refills
+    expect(game.allowMessage(bo)).toBe(true);
+  });
+
+  it('allows a steady stream at the limit', () => {
+    newGame();
+    const ada = connected();
+    for (let second = 0; second < 10; second++) {
+      for (let i = 0; i < MESSAGES_PER_SECOND; i++) expect(game.allowMessage(ada)).toBe(true);
+      jest.advanceTimersByTime(1_000);
+    }
+    expect(ada.terminate).not.toHaveBeenCalled();
   });
 });
 

@@ -89,6 +89,7 @@ export class LandGrabGateway {
   }
 
   private handleGameMessage(socket: WebSocket, game: LandGrabGame, message: ClientMessage): void {
+    if (!game.allowMessage(socket)) return;
     switch (message.type) {
       case 'lg.join': {
         const reason = game.join(socket, message.name, message.avatar);
