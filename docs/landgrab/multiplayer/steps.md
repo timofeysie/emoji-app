@@ -2,7 +2,7 @@
 
 The order of work, in brief. The details are in [`multiplayer-plan.md`](multiplayer-plan.md).
 
-**Status:** step 1 is done. A step is finished when its *done when* check in
+**Status:** steps 1 and 2 are done. A step is finished when its *done when* check in
 [Build steps](multiplayer-plan.md#build-steps-proposed) passes.
 
 ## 1. Server foundations
@@ -18,9 +18,12 @@ The order of work, in brief. The details are in [`multiplayer-plan.md`](multipla
 
 ## 2. Two browsers, one match
 
-- [ ] Separate drawing from simulation in `LandGrabDemo.tsx`:
+- [x] Separate drawing from simulation in `LandGrabDemo.tsx`:
   [Architecture](multiplayer-plan.md#proposed-architecture)
-- [ ] Add an online mode that draws server state, and keep offline practice working
+- [x] Add an online mode that draws server state, and keep offline practice working
+
+To try it, run `npm run dev` and `npm run dev:land-grab-web`, open the LandGrab page in two
+browsers and choose **Play online**. The round starts 5 seconds after the first person joins.
 
 ## 3. Referee and complete matches
 

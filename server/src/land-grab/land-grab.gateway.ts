@@ -9,7 +9,7 @@ import {
 import type { LandGrabGame } from './land-grab-game';
 import { LandGrabGamesService } from './land-grab-games.service';
 
-export const LAND_GRAB_WS_PATH = '/ws/land-grab';
+export { LAND_GRAB_WS_PATH } from '@emoji-app/land-grab-protocol';
 
 /** Room for a join with a full avatar (about 800 bytes), and little more. */
 export const LAND_GRAB_MAX_MESSAGE_BYTES = 4 * 1024;

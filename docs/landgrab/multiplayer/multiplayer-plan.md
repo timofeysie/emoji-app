@@ -1,6 +1,7 @@
 # LandGrab multiplayer plan
 
-**Status: 31 December 2026.** Step 1 (server foundations) is built. The rest is still a plan.
+**Status: 1 January 2027.** Steps 1 (server foundations) and 2 (two browsers, one match) are
+built. The rest is still a plan.
 
 This doc gathers what the other docs already say about multiplayer LandGrab, checks it
 against the current code, and lists what still needs deciding. Each item is one of:
@@ -69,7 +70,7 @@ Two older statements are out of date:
 | Piece | State |
 | --- | --- |
 | `packages/land-grab-core` | Pure TypeScript rules, bots, scoring and replay. No browser dependency |
-| `apps/land-grab-web` | React and Phaser. `LandGrabDemo.tsx` owns both the tick loop and the drawing, and assumes the human is `"you"` |
+| `apps/land-grab-web` | React and Phaser. `LandGrabScene.ts` only draws a `BoardView`, which comes from offline practice (`practiceMatch.ts`) or the server (`src/online/`). **Play online** shows only when a server URL is set; in development it defaults to `localhost:3000` |
 | `apps/land-grab-mobile` | WebView shell. Passes in `gameServerUrl`, but nothing uses it yet |
 | `server/` | NestJS with one `ws` server at `/ws`, handled in `BadgeStateService` |
 | Infrastructure | One 0.25 vCPU / 512 MB task, 300 s ALB idle timeout, 30 s WebSocket ping |
@@ -115,7 +116,7 @@ flowchart LR
   and server.
 - **`server/src/land-grab/`** (new): a socket gateway, a game manager and a match loop.
   It shares no state with `BadgeStateService`.
-- **`apps/land-grab-web`**: split the drawing out of `LandGrabDemo.tsx` so it can draw from
+- **`apps/land-grab-web`** (split in step 2): the drawing is separate from the simulation, so it can draw from
   either the local simulation or server messages.
 - **`client/`** (the emoji-app web client): a LandGrab referee page behind the existing
   sign-in. `land-grab-web` and the Expo app need no login.

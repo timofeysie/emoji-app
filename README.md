@@ -129,7 +129,7 @@ so `npm run dev` can stay running. The plan and coverage are in
 Run the browser version directly while changing game UI or simulation code.  The Expo app also uses generated, embedded HTML rather than the Vite development server. Rebuild that HTML after changing the web game, then start Expo:
 
 ```bash
-npm run dev:land-grab-web
+npm run dev:land-grab-web     # "Play online" needs npm run dev:server too
 npm run sync:land-grab-mobile
 npm run dev:land-grab-mobile
 ```

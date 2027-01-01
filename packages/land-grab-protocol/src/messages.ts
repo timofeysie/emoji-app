@@ -6,6 +6,9 @@ import { AVATAR_CELL_COUNT } from "@emoji-app/land-grab-core";
  * docs/landgrab/multiplayer/multiplayer-plan.md.
  */
 
+/** Where the server listens. The badge game's `/ws` is separate. */
+export const LAND_GRAB_WS_PATH = "/ws/land-grab";
+
 /** Raise this when an older client could no longer play. */
 export const PROTOCOL_VERSION = 1;
 
