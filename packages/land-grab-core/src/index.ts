@@ -1,6 +1,7 @@
 export * from "./botProfile";
 export * from "./botStrategy";
 export * from "./chainTrail";
+export * from "./config";
 export * from "./gameRecord";
 export * from "./geometry";
 export * from "./grid";

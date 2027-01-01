@@ -36,6 +36,8 @@ import { LearningProgressService } from './learning/learning-progress.service';
 import { LeitnerPlanner } from './learning/leitner-planner';
 import { MeController } from './me.controller';
 import { LearnerService } from './learner.service';
+import { LandGrabGamesService } from './land-grab/land-grab-games.service';
+import { LandGrabGateway } from './land-grab/land-grab.gateway';
 import { UserRepository } from './persistence/user.repository';
 
 @Module({
@@ -80,6 +82,8 @@ import { UserRepository } from './persistence/user.repository';
     LeitnerSetupService,
     UserRepository,
     LearnerService,
+    LandGrabGamesService,
+    LandGrabGateway,
   ],
   exports: [MongoService, GameDataRepository],
 })

@@ -1,6 +1,9 @@
 FROM node:22-alpine AS deps
 WORKDIR /app
 COPY package*.json ./
+# npm only links a workspace into node_modules if its package.json is here.
+COPY packages/land-grab-core/package.json ./packages/land-grab-core/
+COPY packages/land-grab-protocol/package.json ./packages/land-grab-protocol/
 RUN npm ci --ignore-scripts
 
 FROM deps AS builder
@@ -25,6 +28,8 @@ RUN npm run build:server
 FROM node:22-alpine AS prod-deps
 WORKDIR /app
 COPY package*.json ./
+COPY packages/land-grab-core/package.json ./packages/land-grab-core/
+COPY packages/land-grab-protocol/package.json ./packages/land-grab-protocol/
 RUN npm ci --omit=dev --ignore-scripts
 
 FROM node:22-alpine AS runner
@@ -34,5 +39,7 @@ COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=builder   /app/dist/server  ./
 COPY --from=builder   /app/dist/client   ./client-react
 COPY --from=builder   /app/package.json ./package.json
+# node_modules/@emoji-app/* are links into packages/, which the server loads LandGrab from.
+COPY --from=builder   /app/packages     ./packages
 EXPOSE 3000
 CMD ["node", "main.js"]

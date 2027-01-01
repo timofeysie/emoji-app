@@ -8,6 +8,8 @@ import { ExpressAdapter } from '@nestjs/platform-express';
 import { WebSocketServer } from 'ws';
 import { AppModule } from './app.module';
 import { BadgeStateService } from './badge-state.service';
+import { LAND_GRAB_MAX_MESSAGE_BYTES, LAND_GRAB_WS_PATH, LandGrabGateway } from './land-grab/land-grab.gateway';
+import { routeWebSocketUpgrades } from './ws-upgrade-router';
 import { requestLoggingMiddleware } from './request-logging.middleware';
 import { APP_VERSION } from './app-version';
 import { CHAT_BODY_LIMIT_BYTES } from './chat/chat-context';
@@ -35,7 +37,7 @@ async function bootstrap(): Promise<void> {
   if (existsSync(staticPath)) {
     expressApp.use(express.static(staticPath));
     expressApp.get('*', (req, res, next) => {
-      if (req.path.startsWith('/api') || req.path === '/ws') {
+      if (req.path.startsWith('/api') || req.path === '/ws' || req.path.startsWith('/ws/')) {
         next();
         return;
       }
@@ -51,9 +53,12 @@ async function bootstrap(): Promise<void> {
   await nestApp.init();
 
   const httpServer = nestApp.getHttpServer();
-  const wsServer = new WebSocketServer({ server: httpServer, path: '/ws' });
+  const wsServer = new WebSocketServer({ noServer: true });
+  const landGrabWsServer = new WebSocketServer({ noServer: true, maxPayload: LAND_GRAB_MAX_MESSAGE_BYTES });
+  routeWebSocketUpgrades(httpServer, { '/ws': wsServer, [LAND_GRAB_WS_PATH]: landGrabWsServer });
   const badgeStateService = nestApp.get(BadgeStateService);
   badgeStateService.setWebSocketServer(wsServer);
+  nestApp.get(LandGrabGateway).setWebSocketServer(landGrabWsServer);
 
   await nestApp.listen(port, host);
   console.log(`[ ready ] http://${host}:${port} (v${APP_VERSION})`);

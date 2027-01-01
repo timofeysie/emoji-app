@@ -2,18 +2,18 @@
 
 The order of work, in brief. The details are in [`multiplayer-plan.md`](multiplayer-plan.md).
 
-**Status:** not started. A step is finished when its *done when* check in
+**Status:** step 1 is done. A step is finished when its *done when* check in
 [Build steps](multiplayer-plan.md#build-steps-proposed) passes.
 
 ## 1. Server foundations
 
-- [ ] Route WebSocket upgrades by path, and build `land-grab-core` for the server:
+- [x] Route WebSocket upgrades by path, and build `land-grab-core` for the server:
   [Server work](multiplayer-plan.md#server-work-the-code-needs-first)
-- [ ] Put the tick rate and other shared settings in one file:
+- [x] Put the tick rate and other shared settings in one file:
   [Game config](multiplayer-plan.md#game-config)
-- [ ] Add the shared protocol package: [Protocol](multiplayer-plan.md#protocol-draft-proposed),
+- [x] Add the shared protocol package: [Protocol](multiplayer-plan.md#protocol-draft-proposed),
   [Input checks](multiplayer-plan.md#input-checks)
-- [ ] Run one 40×60 game with a tick loop:
+- [x] Run one 40×60 game with a tick loop:
   [Architecture](multiplayer-plan.md#proposed-architecture)
 
 ## 2. Two browsers, one match
@@ -24,11 +24,12 @@ The order of work, in brief. The details are in [`multiplayer-plan.md`](multipla
 
 ## 3. Referee and complete matches
 
+- [ ] Replace the `dev` game, which starts by itself and only exists outside production
 - [ ] Add the referee page and endpoints, so a signed-in user can create, name, open, start and
   end a game:
   [Referee workflow](multiplayer-plan.md#referee-workflow)
 - [ ] Add the name filter: [Names and avatars](multiplayer-plan.md#names-and-avatars)
-- [ ] Add joining, countdown, results and four more player colours:
+- [ ] Add joining, countdown, and results (the four extra player colours are in the game config):
   [Match lifecycle](multiplayer-plan.md#match-lifecycle)
 - [ ] Add reconnect and bot takeover: [Match lifecycle](multiplayer-plan.md#match-lifecycle)
 

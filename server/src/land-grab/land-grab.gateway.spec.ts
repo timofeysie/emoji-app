@@ -1,0 +1,137 @@
+import { createServer, type Server } from 'http';
+import type { AddressInfo } from 'net';
+import { WebSocket, WebSocketServer } from 'ws';
+import { PROTOCOL_VERSION, serverMessageSchema, type ServerMessage } from '@emoji-app/land-grab-protocol';
+import { BadgeStateService } from '../badge-state.service';
+import { routeWebSocketUpgrades } from '../ws-upgrade-router';
+import { LandGrabGamesService } from './land-grab-games.service';
+import { LAND_GRAB_MAX_MESSAGE_BYTES, LAND_GRAB_WS_PATH, LandGrabGateway } from './land-grab.gateway';
+
+/** Real sockets, wired the way `main.ts` does it. */
+describe('WebSocket paths', () => {
+  let httpServer: Server;
+  let wsServers: WebSocketServer[];
+  let games: LandGrabGamesService;
+  let badges: BadgeStateService;
+  let sockets: WebSocket[];
+
+  beforeEach(async () => {
+    sockets = [];
+    httpServer = createServer();
+    const badgeWs = new WebSocketServer({ noServer: true });
+    const landGrabWs = new WebSocketServer({ noServer: true, maxPayload: LAND_GRAB_MAX_MESSAGE_BYTES });
+    wsServers = [badgeWs, landGrabWs];
+    routeWebSocketUpgrades(httpServer, { '/ws': badgeWs, [LAND_GRAB_WS_PATH]: landGrabWs });
+    badges = new BadgeStateService();
+    badges.setWebSocketServer(badgeWs);
+    games = new LandGrabGamesService();
+    games.create({ id: 'g1', name: 'Test' });
+    new LandGrabGateway(games).setWebSocketServer(landGrabWs);
+    await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+  });
+
+  afterEach(async () => {
+    for (const socket of sockets) socket.terminate();
+    games.onModuleDestroy();
+    for (const server of wsServers) server.close();
+    await new Promise((resolve) => httpServer.close(resolve));
+  });
+
+  function open(path: string) {
+    const { port } = httpServer.address() as AddressInfo;
+    const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);
+    sockets.push(socket);
+    const received: unknown[] = [];
+    let wake = (): void => undefined;
+    socket.on('message', (raw) => {
+      received.push(JSON.parse(String(raw)));
+      wake();
+    });
+    const opened = new Promise<void>((resolve, reject) => {
+      socket.once('open', resolve);
+      socket.on('error', reject);
+    });
+    const closed = new Promise<number>((resolve) => socket.once('close', resolve));
+    /** The first message, already here or still to come, that matches. */
+    async function next<T>(match: (message: unknown) => T | undefined): Promise<T> {
+      for (;;) {
+        for (const message of received) {
+          const found = match(message);
+          if (found !== undefined) return found;
+        }
+        await new Promise<void>((resolve) => (wake = resolve));
+      }
+    }
+    return { socket, received, opened, closed, next, send: (message: unknown) => socket.send(JSON.stringify(message)) };
+  }
+
+  function ofType<T extends ServerMessage['type']>(type: T) {
+    return (raw: unknown): Extract<ServerMessage, { type: T }> | undefined => {
+      const message = serverMessageSchema.parse(raw);
+      return message.type === type ? (message as Extract<ServerMessage, { type: T }>) : undefined;
+    };
+  }
+
+  const hello = { type: 'lg.hello', gameId: 'g1', protocolVersion: PROTOCOL_VERSION, clientVersion: 'test' };
+
+  it('lets a client join, steer and see ticks, without the badge channel hearing of it', async () => {
+    const dashboard = open('/ws');
+    const player = open(LAND_GRAB_WS_PATH);
+    await Promise.all([dashboard.opened, player.opened]);
+
+    player.send(hello);
+    await player.next(ofType('lg.welcome'));
+    player.send({ type: 'lg.join', name: 'Ada', avatar: null });
+    const { playerId } = await player.next(ofType('lg.joined'));
+    games.get('g1')?.start();
+    const { head } = (await player.next(ofType('lg.snapshot'))).players.find((p) => p.id === playerId)!;
+
+    player.send({ type: 'lg.input', seq: 1, tick: 1, direction: 'right' });
+    const moved = await player.next((raw) => {
+      const tick = ofType('lg.tick')(raw);
+      return tick?.players.find((p) => p.id === playerId && p.ackSeq === 1);
+    });
+    expect(moved.head).toEqual({ row: head.row, col: head.col + 1 });
+
+    badges.broadcastDashboard({ type: 'game.deleted', gameId: 'x', serverTime: 'now' } as never);
+    await dashboard.next((message) => message as object);
+    expect(dashboard.received).toHaveLength(1);
+    expect(player.received.every((m) => serverMessageSchema.safeParse(m).success)).toBe(true);
+  });
+
+  it('still answers controller.hello on /ws', async () => {
+    const controller = open('/ws?from=zero');
+    await controller.opened;
+    controller.send({ type: 'controller.hello', pairName: 'green', badgeNames: ['green'] });
+    expect(await controller.next((message) => message as object)).toMatchObject({
+      type: 'controller.welcome',
+      pairName: 'green',
+    });
+  });
+
+  it('refuses other paths with a 400', async () => {
+    await expect(open('/ws/other').opened).rejects.toThrow('400');
+  });
+
+  it.each([
+    ['an old protocol', { ...hello, protocolVersion: PROTOCOL_VERSION - 1 }, 'update_required'],
+    ['an unknown game', { ...hello, gameId: 'nope' }, 'game_not_found'],
+    ['joining before hello', { type: 'lg.join', name: 'Ada', avatar: null }, 'invalid_message'],
+    ['nonsense', { type: 'lg.win' }, 'invalid_message'],
+  ])('refuses %s and closes the socket', async (_, message, reason) => {
+    const client = open(LAND_GRAB_WS_PATH);
+    await client.opened;
+    client.send(message);
+    expect((await client.next(ofType('lg.rejected'))).reason).toBe(reason);
+    expect(await client.closed).toBe(1008);
+  });
+
+  it('survives an oversized message', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const client = open(LAND_GRAB_WS_PATH);
+    await client.opened;
+    client.socket.send('x'.repeat(LAND_GRAB_MAX_MESSAGE_BYTES + 1));
+    expect(await client.closed).toBe(1009);
+    await open(LAND_GRAB_WS_PATH).opened;
+  });
+});

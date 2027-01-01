@@ -1,6 +1,6 @@
 # LandGrab multiplayer plan
 
-**Status: draft, 31 December 2026.** No multiplayer code exists yet.
+**Status: 31 December 2026.** Step 1 (server foundations) is built. The rest is still a plan.
 
 This doc gathers what the other docs already say about multiplayer LandGrab, checks it
 against the current code, and lists what still needs deciding. Each item is one of:
@@ -139,8 +139,9 @@ follow server state.
 
 ### Game config
 
-**Decided:** the tick rate is a constant set in one place. **Proposed:** a new
-`packages/land-grab-core/src/config.ts`, holding:
+**Decided:** the tick rate is a constant set in one place,
+`packages/land-grab-core/src/config.ts`. The first three rows and the player colours are
+there now; the others are added when they are first used:
 
 | Constant | Starting value |
 | --- | --- |
@@ -173,8 +174,8 @@ stateDiagram-v2
 
 - **Separate named games (decided)**, like badge and Leitner games. Several can run at once,
   each with its own players, board and phase.
-- **8 players (decided)**, with bots filling empty places. Only four player colours exist
-  today, so four more are needed.
+- **8 players (decided)**, with bots filling empty places. The eight player colours
+  are in the [game config](#game-config).
 - **Round end (decided): the current rule.** A round ends when only one player is left and
   there is no room for anyone else to respawn, or when one player owns the whole board.
   This is `findWinner` in `simulation.ts`, so core needs no change. Bots count as players.
@@ -251,6 +252,10 @@ referee, and the server checks only their length. LandGrab players type their ow
 
 ## Protocol draft (proposed)
 
+**Built in step 1** (`packages/land-grab-protocol`, which is the reference): everything below
+except `resumeToken`, `lg.report`, `playerId` in `lg.welcome`, the countdown, and the `removed`
+reason. Those come with the steps that use them.
+
 JSON over `wss://<host>/ws/land-grab`. Move to binary only if measurements call for it.
 
 **Client to server**
@@ -272,10 +277,10 @@ JSON over `wss://<host>/ws/land-grab`. Move to binary only if measurements call 
 | `lg.rejected` | `reason` | For example `update_required`, `game_not_found`, `not_open`, `game_full` or `removed` |
 | `lg.game` | name, phase, players, countdown | Sent on change, to everyone connected to that game |
 | `lg.snapshot` | tick, board size, full grid, all players | On match start, reconnect or a missed tick |
-| `lg.tick` | tick, changed cells, players, captures, `ackSeq` | Every tick |
-| `lg.ended` | winner, final scores, reason | `reason` is `winner`, `referee` or `no_people`. `winner` is null for the last two |
+| `lg.tick` | tick, changed cells, players, captures | Every tick. `ackSeq` is on each player, so everyone gets the same message |
+| `lg.ended` | winner, final scores, reason | `reason` is `winner`, `referee`, `no_people` or `error` (a server fault). `winner` is null unless the reason is `winner` |
 
-`replayLog.ts` already records changed cells per tick, so `lg.tick` can follow the same shape.
+Cells are sent as runs of `[start, length, code]`, numbered row by row (`cells.ts`).
 Send names and avatars only when the roster changes. Never send bot profiles or bot memory.
 
 ### Input checks

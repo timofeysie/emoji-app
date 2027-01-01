@@ -1,4 +1,5 @@
-import { TICK_MS, type GameRules, type GameState } from "./simulation";
+import { TICK_MS } from "./config";
+import type { GameRules, GameState } from "./simulation";
 import type { BotProfile } from "./botProfile";
 import { computeTotalScore } from "./score";
 
