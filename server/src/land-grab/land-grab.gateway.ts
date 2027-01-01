@@ -6,19 +6,19 @@ import {
   type ClientMessage,
   type RejectReason,
 } from '@emoji-app/land-grab-protocol';
-import type { LandGrabGame } from './land-grab-game';
+import { CLOSE_POLICY, type LandGrabGame } from './land-grab-game';
 import { LandGrabGamesService } from './land-grab-games.service';
+import { cleanPlayerName } from './name-filter';
 
 export { LAND_GRAB_WS_PATH } from '@emoji-app/land-grab-protocol';
 
 /** Room for a join with a full avatar (about 800 bytes), and little more. */
 export const LAND_GRAB_MAX_MESSAGE_BYTES = 4 * 1024;
 
-const HEARTBEAT_MS = 30_000;
+/** Short, so a bot takes over within 5–10 seconds of a network dropping silently. */
+const HEARTBEAT_MS = 5_000;
 /** How long a new socket has to say `lg.hello`. */
 const HELLO_TIMEOUT_MS = 10_000;
-/** WebSocket close code for "policy violation". */
-const CLOSE_POLICY = 1008;
 
 /**
  * `/ws/land-grab`: checks messages and hands them to the socket's game. Shares
@@ -74,7 +74,7 @@ export class LandGrabGateway {
           return;
         }
         clearTimeout(helloTimer);
-        game.connect(socket);
+        game.connect(socket, message.resumeToken);
       }
     });
 
@@ -92,7 +92,7 @@ export class LandGrabGateway {
     if (!game.allowMessage(socket)) return;
     switch (message.type) {
       case 'lg.join': {
-        const reason = game.join(socket, message.name, message.avatar);
+        const reason = game.join(socket, cleanPlayerName(message.name), message.avatar);
         if (reason) reject(socket, reason);
         return;
       }

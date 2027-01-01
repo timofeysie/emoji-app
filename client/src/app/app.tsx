@@ -23,6 +23,8 @@ import { Dashboard } from './components/dashboard/Dashboard';
 import { UserProfileView } from './views/UserProfileView';
 import { PlayersView } from './views/PlayersView';
 import { PlayerDetailView } from './views/PlayerDetailView';
+import { LandGrabGamesView } from './views/LandGrabGamesView';
+import { LandGrabGameView } from './views/LandGrabGameView';
 import { yallaRoutes } from './yalla/yalla-routes';
 
 const chatUrl = import.meta.env.VITE_CHAT_URL ?? '/api/chat';
@@ -66,6 +68,8 @@ function MainShell() {
                 <Route path="/players" element={<PlayersView />} />
                 <Route path="/players/:playerId" element={<PlayerDetailView />} />
                 <Route path="/badges" element={<BadgesView />} />
+                <Route path="/land-grab" element={<LandGrabGamesView />} />
+                <Route path="/land-grab/:gameId" element={<LandGrabGameView />} />
               </Route>
               <Route path="/lights" element={<LightsView />} />
               <Route path="/scenes" element={<ScenesView />} />

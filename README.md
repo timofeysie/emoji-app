@@ -151,9 +151,10 @@ npm run build:land-grab-web
 npm run export:land-grab-mobile
 ```
 
-Local practice is bots-only and does not require the emoji API server. The
-game-server URL bridge exists for the future WebSocket mode, but multiplayer
-transport is not implemented yet.
+Local practice is bots-only and does not require the emoji API server. To play
+online, a signed-in referee creates and opens a game on the emoji-app's
+**LandGrab** page (`/land-grab`) first. See
+[`docs/landgrab/multiplayer/steps.md`](docs/landgrab/multiplayer/steps.md).
 
 ### Deploy application changes to staging
 

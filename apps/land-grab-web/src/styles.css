@@ -286,6 +286,24 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
   background: rgb(56 189 248 / 17%);
   box-shadow: inset 0 0 0 1px rgb(56 189 248 / 32%);
 }
+.online-games { display: grid; gap: 0.5rem; list-style: none; margin: 1.25rem 0; padding: 0; }
+.online-game-button {
+  align-items: center;
+  display: flex;
+  gap: 1rem;
+  justify-content: space-between;
+  text-align: left;
+  width: 100%;
+}
+.online-game-button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.online-game-button small { color: #94a3b8; flex-shrink: 0; font-size: 0.8rem; font-weight: 500; }
+.online-countdown {
+  font-size: 4.5rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 800;
+  line-height: 1;
+  margin: 1rem 0;
+}
 .online-note { color: #94a3b8; font-size: 0.9rem; margin: 1rem 0; }
 .online-leave-button {
   left: max(0.75rem, env(safe-area-inset-left));

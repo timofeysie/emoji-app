@@ -30,9 +30,12 @@ export interface RoundResult {
 
 /** What this browser knows about an online game. Built only from server messages. */
 export interface OnlineState {
-  connection: "connecting" | "open" | "closed";
+  /** `reconnecting` keeps the last known game on screen. */
+  connection: "connecting" | "open" | "reconnecting" | "closed";
   /** Why the server last said no. */
   rejected: RejectReason | null;
+  /** The referee took this person out, so they can't join again. */
+  removed: boolean;
   game: GameInfo | null;
   /** This person's place, or `null` while they are only watching. */
   playerId: string | null;
@@ -45,6 +48,7 @@ export interface OnlineState {
 export const INITIAL_ONLINE_STATE: OnlineState = {
   connection: "connecting",
   rejected: null,
+  removed: false,
   game: null,
   playerId: null,
   round: null,
@@ -55,13 +59,16 @@ export const INITIAL_ONLINE_STATE: OnlineState = {
 export function applyServerMessage(state: OnlineState, message: ServerMessage): OnlineState {
   switch (message.type) {
     case "lg.welcome":
-      return withGame({ ...state, connection: "open" }, message.game);
+      return withGame(
+        { ...state, connection: "open", removed: false, playerId: message.playerId ?? null },
+        message.game,
+      );
     case "lg.game":
       return withGame(state, message.game);
     case "lg.joined":
       return { ...state, playerId: message.playerId, rejected: null };
     case "lg.rejected":
-      return { ...state, rejected: message.reason };
+      return { ...state, rejected: message.reason, removed: state.removed || message.reason === "removed" };
 
     case "lg.snapshot": {
       const { tick, rowCount, colCount, playerOrder, chains } = message;
@@ -98,14 +105,16 @@ export function applyServerMessage(state: OnlineState, message: ServerMessage): 
 }
 
 function withGame(state: OnlineState, game: GameInfo): OnlineState {
+  const hasRound = game.phase === "playing" || game.phase === "results";
   const startsRound = game.phase === "playing" && state.game?.phase !== "playing";
   return {
     ...state,
     game,
     rejected: null,
-    // A new lobby empties the roster, and everyone joins again.
-    playerId: game.players.some((player) => player.id === state.playerId) ? state.playerId : null,
-    round: game.phase === "lobby" || startsRound ? null : state.round,
+    // A new lobby empties the roster, and everyone joins again. A bot in this
+    // person's place means they gave it up.
+    playerId: game.players.some((player) => player.id === state.playerId && !player.isBot) ? state.playerId : null,
+    round: !hasRound || startsRound ? null : state.round,
     result: startsRound ? null : state.result,
   };
 }

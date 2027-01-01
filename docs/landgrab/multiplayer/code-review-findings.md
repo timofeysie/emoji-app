@@ -10,8 +10,8 @@ Findings from reviewing each step in [`steps.md`](steps.md), and what was done a
 | # | Finding | Severity | Status |
 | --- | --- | --- | --- |
 | 1 | A client that stops reading can use up the server's memory | Medium | **Fixed** 1 January 2027 |
-| 2 | A slow client can miss the final board | Low | Open, for step 3 |
-| 3 | A dropped connection can leave a boat without a driver for 30–60 seconds | Low | Open, for step 3 |
+| 2 | A slow client can miss the final board | Low | **Fixed** 2 January 2027, in step 3 |
+| 3 | A dropped connection can leave a boat without a driver for 30–60 seconds | Low | **Fixed** 2 January 2027, in step 3 |
 
 ### 1. A client that stops reading can use up the server's memory (fixed)
 
@@ -43,20 +43,22 @@ that stops reading. The second checks that the queue stays under 2 MB.
 **For step 2:** the browser should send a direction only when it changes. A held key can repeat
 about 30 times a second, which is right at the limit.
 
-### 2. A slow client can miss the final board (open)
+### 2. A slow client can miss the final board (fixed)
 
 If a client is still behind when the round ends, it gets `lg.ended` but not the catch-up
 snapshot. Someone who connects during `results` gets neither the board nor the scores, because
 `connect()` only sends a snapshot while the phase is `playing`.
 
-**Suggested fix:** handle both when building the results screen in step 3.
+**Fix:** when a round ends, a client that missed ticks gets a last snapshot first. Connecting during
+`results` sends the final board and the scores.
 
-### 3. A dropped connection can leave a boat without a driver (open)
+### 3. A dropped connection can leave a boat without a driver (fixed)
 
 If the network drops without closing the socket, a bot only takes over after a missed heartbeat,
 30–60 seconds later. Until then the boat keeps going in its last direction.
 
-**Suggested fix:** use a shorter heartbeat, perhaps 5 seconds, when adding reconnect in step 3.
+**Fix:** the heartbeat is now 5 seconds, so a bot takes over after 5–10 seconds. The browser also
+reconnects by itself if a round goes silent for 5 seconds.
 
 ### Checks
 

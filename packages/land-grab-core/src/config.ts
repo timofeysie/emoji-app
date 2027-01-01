@@ -18,6 +18,15 @@ export const MULTIPLAYER_COL_COUNT = 60;
 /** Places in a multiplayer game; bots fill the ones people don't take. */
 export const PLAYERS_PER_GAME = 8;
 
+/** From the referee's start to the first tick. */
+export const COUNTDOWN_MS = 5_000;
+
+/** How long a player who lost their connection can take their boat back. */
+export const RECONNECT_MS = 30_000;
+
+/** How long a person's boat may sit at home before it sets off by itself. */
+export const IDLE_START_MS = 5_000;
+
 /** One packed `0xRRGGBB` color per place. The first four match offline practice. */
 export const PLAYER_COLORS: readonly number[] = [
   0x38bdf8, // sky

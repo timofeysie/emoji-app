@@ -1,7 +1,7 @@
 # LandGrab multiplayer plan
 
-**Status: 1 January 2027.** Steps 1 (server foundations) and 2 (two browsers, one match) are
-built. The rest is still a plan.
+**Status: 2 January 2027.** Steps 1 (server foundations), 2 (two browsers, one match) and 3
+(referee and complete matches) are built. The rest is still a plan.
 
 This doc gathers what the other docs already say about multiplayer LandGrab, checks it
 against the current code, and lists what still needs deciding. Each item is one of:
@@ -141,15 +141,15 @@ follow server state.
 ### Game config
 
 **Decided:** the tick rate is a constant set in one place,
-`packages/land-grab-core/src/config.ts`. The first three rows and the player colours are
-there now; the others are added when they are first used:
+`packages/land-grab-core/src/config.ts`. Everything below and the player colours are there now,
+except the last row:
 
 | Constant | Starting value |
 | --- | --- |
 | `TICK_MS` | 160, moved from `simulation.ts`. See [Tick rate](#tick-rate) |
 | Board size | 40×60 for multiplayer |
 | Players per game | 8 |
-| Countdown, reconnect time, idle start | Countdown to be chosen, 30 s, a few seconds |
+| Countdown, reconnect time, idle start | 5 s, 30 s, 5 s |
 | Most games at once | Set after the load test |
 
 The server sends `tickMs` to clients in `lg.welcome`, so an installed app follows the server's
@@ -188,7 +188,10 @@ stateDiagram-v2
   using the server. The referee can end a stalled round. As a backstop, the server ends a round once
   no people are left in it.
 - **Disconnects**: a bot steers the boat using the existing `autopilot` flag. The player can
-  reclaim it with their token for 30 seconds.
+  reclaim it with their token for 30 seconds, also after reloading the page. In the lobby, a
+  disconnected player's place is free at once. If everyone is away, the round goes on until the
+  last 30 seconds run out. Choosing **Leave** gives up the place for good.
+- **Everyone leaves during the countdown**: the game goes back to the lobby.
 - **Idle players**: a boat stays still until its first input. Start it automatically after a
   few seconds so nobody can sit out a round.
 
@@ -217,9 +220,12 @@ is a signed-in emoji-app user, not a controller device. The details below are pr
   | Endpoint | Purpose |
   | --- | --- |
   | `POST /api/land-grab/games` | Create a game, with an optional name |
-  | `POST /api/land-grab/games/:gameId/state` | Open, start, cancel or end. Rejects moves the phase doesn't allow |
+  | `POST /api/land-grab/games/:gameId/state` | `{ "action": "open" }`, or `start`, `cancel` or `end`. Rejects moves the phase doesn't allow |
   | `DELETE /api/land-grab/games/:gameId` | Close the game |
-  | `DELETE /api/land-grab/games/:gameId/players/:playerId` | Remove a player. A bot takes over during a round |
+  | `DELETE /api/land-grab/games/:gameId/players/:playerId` | Remove a player. A bot takes over during a round, without their name and avatar |
+
+  A removed player can't join again on the same connection, but nothing stops them from coming
+  back with a new one.
 
 - **Listing games** needs no login: `GET /api/land-grab/games` returns each open game's name,
   phase and player count. Signed-in referees also see `ready` games.
@@ -253,9 +259,8 @@ referee, and the server checks only their length. LandGrab players type their ow
 
 ## Protocol draft (proposed)
 
-**Built in step 1** (`packages/land-grab-protocol`, which is the reference): everything below
-except `resumeToken`, `lg.report`, `playerId` in `lg.welcome`, the countdown, and the `removed`
-reason. Those come with the steps that use them.
+**Built in steps 1 and 3** (`packages/land-grab-protocol`, which is the reference): everything
+below except `lg.report`, which comes in step 5.
 
 JSON over `wss://<host>/ws/land-grab`. Move to binary only if measurements call for it.
 
@@ -275,7 +280,7 @@ JSON over `wss://<host>/ws/land-grab`. Move to binary only if measurements call 
 | --- | --- | --- |
 | `lg.welcome` | `tickMs`, game state, `playerId?` | `playerId` only when a resume token was accepted |
 | `lg.joined` | `playerId`, `resumeToken` | Reply to `lg.join` |
-| `lg.rejected` | `reason` | For example `update_required`, `game_not_found`, `not_open`, `game_full` or `removed` |
+| `lg.rejected` | `reason` | For example `update_required`, `game_not_found`, `not_open`, `game_full`, `removed`, `game_closed` or `replaced` (the same player connected again) |
 | `lg.game` | name, phase, players, countdown | Sent on change, to everyone connected to that game |
 | `lg.snapshot` | tick, board size, full grid, all players | On match start, reconnect or a missed tick |
 | `lg.tick` | tick, changed cells, players, captures | Every tick. `ackSeq` is on each player, so everyone gets the same message |

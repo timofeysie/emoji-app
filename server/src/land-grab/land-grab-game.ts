@@ -1,12 +1,16 @@
+import { randomUUID } from 'crypto';
 import {
   applyCaptureEvents,
   clearDeadChains,
   computeTotalScore,
+  COUNTDOWN_MS,
   createInitialGameState,
+  IDLE_START_MS,
   MULTIPLAYER_COL_COUNT,
   MULTIPLAYER_ROW_COUNT,
   PLAYER_COLORS,
   PLAYERS_PER_GAME,
+  RECONNECT_MS,
   setPlayerFacing,
   stepGame,
   TICK_MS,
@@ -22,6 +26,7 @@ import {
   type EndReason,
   type GameInfo,
   type GamePhase,
+  type GameSummary,
   type LivePlayer,
   type RejectReason,
   type RosterPlayer,
@@ -35,17 +40,14 @@ export type GameClient = {
   readonly bufferedAmount: number;
   /** Hang up at once, dropping whatever is queued. The owner then calls `disconnect`. */
   terminate(): void;
+  /** Hang up once what is queued has gone out. */
+  close(code: number, reason: string): void;
 };
 
-/** Runs rounds without a referee, for testing until step 3 adds one. */
-export type AutoRun = {
-  /** From the first join to the start, so others can join too. */
-  startDelayMs: number;
-  /** From the end of a round to the next lobby. */
-  restartDelayMs: number;
-};
+export type LandGrabGameOptions = { id: string; name: string };
 
-export type LandGrabGameOptions = { id: string; name: string; autoRun?: AutoRun };
+/** WebSocket close code for "policy violation". Clients don't reconnect after it. */
+export const CLOSE_POLICY = 1008;
 
 /** Past this, a client gets no ticks until it catches up, then one snapshot. */
 export const MAX_BUFFERED_BYTES = 256 * 1024;
@@ -64,6 +66,8 @@ const BOT_TYPES: BotType[] = ['invader', 'rambler', 'surveyor'];
 
 type Connection = {
   playerId: string | null;
+  /** Taken out by the referee, so it can't simply join again. */
+  removed: boolean;
   missedTicks: boolean;
   /** Messages it may still send now, as of `allowanceAt`. */
   allowance: number;
@@ -72,16 +76,29 @@ type Connection = {
   dropped: boolean;
 };
 
+/** A place a person holds. It outlives a lost connection by `RECONNECT_MS`. */
+type Seat = {
+  resumeToken: string;
+  /** Null while the person is away and a bot steers for them. */
+  client: GameClient | null;
+  awayTimer: NodeJS.Timeout | null;
+};
+
 /**
  * One multiplayer game: its connections, its roster and its tick loop. The rules
  * all live in `land-grab-core`; this decides who is playing and who is told what.
+ *
+ * The phases are `ready` → `lobby` → `countdown` → `playing` → `results`, then
+ * `lobby` again. The referee's methods return false when the phase doesn't allow them.
  */
 export class LandGrabGame {
   readonly id: string;
   readonly name: string;
 
-  private phase: GamePhase = 'lobby';
+  private phase: GamePhase = 'ready';
   private roster: RosterPlayer[] = [];
+  /** People's places, by player id. The rest of the roster is bots. */
+  private readonly seats = new Map<string, Seat>();
   private readonly connections = new Map<GameClient, Connection>();
   /** The last accepted `lg.input` `seq` of each player. */
   private readonly lastSeq = new Map<string, number>();
@@ -90,38 +107,72 @@ export class LandGrabGame {
   /** The board as last sent, to work out what changed. */
   private codes: number[] = [];
   private chains: ChainMap = {};
+  /** Ticks each person's boat has sat waiting for a first input. */
+  private readonly idleTicks = new Map<string, number>();
+  /** The last round's `lg.ended`, for anyone who connects during `results`. */
+  private ended: ServerMessage | null = null;
 
   private tickTimer: NodeJS.Timeout | null = null;
-  private autoRunTimer: NodeJS.Timeout | null = null;
-  private readonly autoRun: AutoRun | undefined;
+  private countdownTimer: NodeJS.Timeout | null = null;
+  private countdownEndsAt = 0;
 
   constructor(options: LandGrabGameOptions) {
     this.id = options.id;
     this.name = options.name;
-    this.autoRun = options.autoRun;
   }
 
   info(): GameInfo {
-    return { id: this.id, name: this.name, phase: this.phase, players: this.roster };
+    const countdownMs =
+      this.phase === 'countdown' ? Math.max(0, Math.round(this.countdownEndsAt - performance.now())) : null;
+    return { id: this.id, name: this.name, phase: this.phase, players: this.roster, countdownMs };
   }
 
-  connect(client: GameClient): void {
+  summary(): GameSummary {
+    return { id: this.id, name: this.name, phase: this.phase, playerCount: this.seats.size };
+  }
+
+  /** Start telling a client about this game. A valid `resumeToken` also gives it its place back. */
+  connect(client: GameClient, resumeToken?: string): void {
+    const playerId = resumeToken === undefined ? null : this.seatWithToken(resumeToken);
+    // First, so the news goes to the others and this client starts with `lg.welcome`.
+    if (playerId) this.resume(client, playerId);
     this.connections.set(client, {
-      playerId: null,
+      playerId,
+      removed: false,
       missedTicks: false,
       allowance: MESSAGE_BURST,
       allowanceAt: performance.now(),
       dropped: false,
     });
-    this.send(client, { type: 'lg.welcome', tickMs: TICK_MS, game: this.info() });
-    if (this.state && this.phase === 'playing') {
-      this.send(client, this.snapshot(this.state));
-    }
+    this.send(client, {
+      type: 'lg.welcome',
+      tickMs: TICK_MS,
+      game: this.info(),
+      ...(playerId && { playerId }),
+    });
+    if (this.state) this.send(client, this.snapshot(this.state));
+    if (this.ended) this.send(client, this.ended);
   }
 
+  /**
+   * The client's socket is gone. Its place is free at once in the lobby. Once the
+   * countdown has begun, a bot steers and the person has `RECONNECT_MS` to return.
+   */
   disconnect(client: GameClient): void {
-    this.leave(client);
+    const playerId = this.connections.get(client)?.playerId;
     this.connections.delete(client);
+    const seat = playerId ? this.seats.get(playerId) : undefined;
+    if (!playerId || !seat) return;
+    if (this.phase === 'lobby') {
+      this.vacate(playerId);
+      return;
+    }
+    seat.client = null;
+    seat.awayTimer = setTimeout(() => this.vacate(playerId), RECONNECT_MS);
+    if (this.phase === 'countdown' || this.phase === 'playing') {
+      this.setBotSteers(playerId, true);
+      this.broadcastInfo();
+    }
   }
 
   /** Count one message from a client. False, and the client is cut off, once it sends too many. */
@@ -144,36 +195,26 @@ export class LandGrabGame {
   join(client: GameClient, name: string, avatar: AvatarGrid | null): RejectReason | null {
     const connection = this.connections.get(client);
     if (!connection) return 'game_not_found';
+    if (connection.removed) return 'removed';
     if (connection.playerId) return 'already_joined';
     if (this.phase !== 'lobby') return 'not_open';
     const place = this.freePlace();
     if (place === null) return 'game_full';
 
     const playerId = playerIdOf(place);
+    const resumeToken = randomUUID();
     connection.playerId = playerId;
+    this.seats.set(playerId, { resumeToken, client, awayTimer: null });
     this.roster = [...this.roster, { id: playerId, name, color: PLAYER_COLORS[place], avatar, isBot: false }];
-    this.send(client, { type: 'lg.joined', playerId });
+    this.send(client, { type: 'lg.joined', playerId, resumeToken });
     this.broadcastInfo();
-    this.scheduleAutoRun(this.autoRun?.startDelayMs, () => this.start());
     return null;
   }
 
-  /** Give up the place. During a round a bot steers on. */
+  /** Give up the place for good. During a round a bot steers on. */
   leave(client: GameClient): void {
-    const connection = this.connections.get(client);
-    const playerId = connection?.playerId;
-    if (!connection || !playerId) return;
-    connection.playerId = null;
-
-    if (this.phase === 'playing' && this.state) {
-      this.state.players[playerId].autopilot = true;
-      this.roster = this.roster.map((player) => (player.id === playerId ? { ...player, isBot: true } : player));
-      this.broadcastInfo();
-      if (!this.hasPeople()) this.end('no_people');
-    } else if (this.phase === 'lobby') {
-      this.roster = this.roster.filter((player) => player.id !== playerId);
-      this.broadcastInfo();
-    }
+    const playerId = this.connections.get(client)?.playerId;
+    if (playerId) this.vacate(playerId);
   }
 
   /**
@@ -188,9 +229,72 @@ export class LandGrabGame {
     setPlayerFacing(this.state, playerId, direction);
   }
 
-  /** Fill the empty places with bots and start the round. Needs at least one person. */
+  // ---- Referee ----
+
+  /** Let people join: the first round, or the next one. Everyone joins again. */
+  open(): boolean {
+    if (this.phase !== 'ready' && this.phase !== 'results') return false;
+    this.clearRound('lobby');
+    return true;
+  }
+
+  /** Stop letting people join, and empty the lobby. */
+  cancel(): boolean {
+    if (this.phase !== 'lobby') return false;
+    this.clearRound('ready');
+    return true;
+  }
+
+  /** Begin the countdown to a round. Needs at least one person; bots fill the other places. */
   start(): boolean {
-    if (this.phase !== 'lobby' || !this.hasPeople()) return false;
+    if (this.phase !== 'lobby' || this.seats.size === 0) return false;
+    this.phase = 'countdown';
+    this.countdownEndsAt = performance.now() + COUNTDOWN_MS;
+    this.countdownTimer = setTimeout(() => this.beginRound(), COUNTDOWN_MS);
+    this.broadcastInfo();
+    return true;
+  }
+
+  /** Stop the round early. No one wins. */
+  endRound(): boolean {
+    if (this.phase !== 'playing') return false;
+    this.end('referee');
+    return true;
+  }
+
+  /** Take a person out. During a round a bot steers on, without their name and avatar. */
+  removePlayer(playerId: string): boolean {
+    const seat = this.seats.get(playerId);
+    if (!seat || this.phase === 'results') return false;
+    if (this.phase === 'playing') {
+      this.updateRosterPlayer(playerId, { name: `Bot ${playerId.slice(1)}`, avatar: null });
+    }
+    const connection = seat.client && this.connections.get(seat.client);
+    if (connection) connection.removed = true;
+    this.vacate(playerId);
+    if (seat.client) this.send(seat.client, { type: 'lg.rejected', reason: 'removed' });
+    return true;
+  }
+
+  /** Hang up on everyone and stop for good. Only between rounds. */
+  close(): boolean {
+    if (this.phase !== 'ready' && this.phase !== 'results') return false;
+    for (const client of [...this.connections.keys()]) this.refuse(client, 'game_closed');
+    this.dispose();
+    return true;
+  }
+
+  /** Stop every timer. The game can't be used afterwards. */
+  dispose(): void {
+    this.stopTicking();
+    this.stopCountdown();
+    this.clearSeats();
+  }
+
+  // ---- Rounds ----
+
+  private beginRound(): void {
+    this.stopCountdown();
     const botTypes = new Map<string, BotType>();
     for (let place = this.freePlace(); place !== null; place = this.freePlace()) {
       const botType = BOT_TYPES[place % BOT_TYPES.length];
@@ -205,31 +309,29 @@ export class LandGrabGame {
     this.state = createInitialGameState(
       MULTIPLAYER_ROW_COUNT,
       MULTIPLAYER_COL_COUNT,
-      this.roster.map(({ id, name, color, isBot }) => ({ id, label: name, color, isBot, botType: botTypes.get(id) })),
+      this.roster.map(({ id, name, color, isBot }) => {
+        // Someone who is away isn't a bot to the rules: they may be back.
+        const isPerson = this.seats.has(id);
+        return { id, label: name, color, isBot: !isPerson, autopilot: isPerson && isBot, botType: botTypes.get(id) };
+      }),
     );
     this.codes = gridToCodes(this.state.grid, this.state.playerOrder);
     this.chains = {};
     this.lastSeq.clear();
+    this.idleTicks.clear();
     for (const connection of this.connections.values()) connection.missedTicks = false;
 
     this.phase = 'playing';
     this.broadcastInfo();
     this.broadcast(this.snapshot(this.state));
     this.tickTimer = setInterval(() => this.tick(), TICK_MS);
-    return true;
-  }
-
-  /** Stop every timer. The game can't be used afterwards. */
-  dispose(): void {
-    this.stopTicking();
-    if (this.autoRunTimer) clearTimeout(this.autoRunTimer);
-    this.autoRunTimer = null;
   }
 
   private tick(): void {
     if (!this.state) return;
     // The badge game runs in this process too: a fault here must not stop it.
     try {
+      this.startIdleBoats(this.state);
       const state = stepGame(this.state);
       this.state = state;
       const alive = new Set(state.playerOrder.filter((id) => state.players[id].alive));
@@ -252,13 +354,29 @@ export class LandGrabGame {
     }
   }
 
+  /** Nobody sits out a round: a boat with no first input sets off the way it faces. */
+  private startIdleBoats(state: GameState): void {
+    for (const id of this.seats.keys()) {
+      const player = state.players[id];
+      const waiting = player.alive && !player.hasStarted;
+      const ticks = waiting ? (this.idleTicks.get(id) ?? 0) + 1 : 0;
+      this.idleTicks.set(id, ticks);
+      if (ticks * TICK_MS > IDLE_START_MS) setPlayerFacing(state, id, player.facing);
+    }
+  }
+
   private end(reason: EndReason): void {
     const state = this.state;
     if (this.phase !== 'playing' || !state) return;
     this.stopTicking();
     this.phase = 'results';
+    // Whoever is behind still gets to see the final board.
+    for (const [client, connection] of this.connections) {
+      if (connection.missedTicks) this.send(client, this.snapshot(state));
+      connection.missedTicks = false;
+    }
     const totalCells = state.rowCount * state.colCount;
-    this.broadcast({
+    this.ended = {
       type: 'lg.ended',
       reason,
       winnerId: reason === 'winner' ? state.winnerId : null,
@@ -272,16 +390,18 @@ export class LandGrabGame {
           captures,
         };
       }),
-    });
+    };
+    this.broadcast(this.ended);
     this.broadcastInfo();
-    this.scheduleAutoRun(this.autoRun?.restartDelayMs, () => this.openLobby());
   }
 
-  /** Back to an empty lobby. Everyone stays connected, and joins again to play. */
-  private openLobby(): void {
-    this.phase = 'lobby';
+  /** Forget the last round and everyone's places. Everyone stays connected, and joins again to play. */
+  private clearRound(phase: 'ready' | 'lobby'): void {
+    this.phase = phase;
     this.state = null;
+    this.ended = null;
     this.roster = [];
+    this.clearSeats();
     for (const connection of this.connections.values()) connection.playerId = null;
     this.broadcastInfo();
   }
@@ -291,16 +411,72 @@ export class LandGrabGame {
     this.tickTimer = null;
   }
 
-  private scheduleAutoRun(delayMs: number | undefined, action: () => void): void {
-    if (delayMs === undefined || this.autoRunTimer) return;
-    this.autoRunTimer = setTimeout(() => {
-      this.autoRunTimer = null;
-      action();
-    }, delayMs);
+  private stopCountdown(): void {
+    if (this.countdownTimer) clearTimeout(this.countdownTimer);
+    this.countdownTimer = null;
   }
 
-  private hasPeople(): boolean {
-    return [...this.connections.values()].some((connection) => connection.playerId !== null);
+  // ---- Places ----
+
+  private seatWithToken(resumeToken: string): string | null {
+    for (const [playerId, seat] of this.seats) {
+      if (seat.resumeToken === resumeToken) return playerId;
+    }
+    return null;
+  }
+
+  /** Put a returning person back in their place. */
+  private resume(client: GameClient, playerId: string): void {
+    const seat = this.seats.get(playerId)!;
+    // Their old socket may not have noticed yet that it's dead.
+    const old = seat.client;
+    if (seat.awayTimer) clearTimeout(seat.awayTimer);
+    seat.awayTimer = null;
+    seat.client = client;
+    this.lastSeq.delete(playerId);
+    if (old) this.refuse(old, 'replaced');
+    if (this.phase === 'countdown' || this.phase === 'playing') {
+      this.setBotSteers(playerId, false);
+      this.broadcastInfo();
+    }
+  }
+
+  /** Free a person's place for good. */
+  private vacate(playerId: string): void {
+    const seat = this.seats.get(playerId);
+    if (!seat) return;
+    if (seat.awayTimer) clearTimeout(seat.awayTimer);
+    this.seats.delete(playerId);
+    const connection = seat.client && this.connections.get(seat.client);
+    if (connection) connection.playerId = null;
+
+    if (this.phase === 'playing') {
+      this.setBotSteers(playerId, true);
+      this.broadcastInfo();
+      if (this.seats.size === 0) this.end('no_people');
+    } else if (this.phase === 'lobby' || this.phase === 'countdown') {
+      this.roster = this.roster.filter((player) => player.id !== playerId);
+      if (this.phase === 'countdown' && this.seats.size === 0) {
+        this.stopCountdown();
+        this.phase = 'lobby';
+      }
+      this.broadcastInfo();
+    }
+  }
+
+  private clearSeats(): void {
+    for (const { awayTimer } of this.seats.values()) if (awayTimer) clearTimeout(awayTimer);
+    this.seats.clear();
+  }
+
+  private setBotSteers(playerId: string, isBot: boolean): void {
+    const player = this.state?.players[playerId];
+    if (player) player.autopilot = isBot;
+    this.updateRosterPlayer(playerId, { isBot });
+  }
+
+  private updateRosterPlayer(playerId: string, change: Partial<RosterPlayer>): void {
+    this.roster = this.roster.map((player) => (player.id === playerId ? { ...player, ...change } : player));
   }
 
   /** The lowest place nobody has, or null when the game is full. */
@@ -357,6 +533,13 @@ export class LandGrabGame {
 
   private send(client: GameClient, message: ServerMessage): void {
     this.deliver(client, JSON.stringify(message));
+  }
+
+  /** Say why, then hang up. The client is forgotten now, so its `disconnect` changes nothing. */
+  private refuse(client: GameClient, reason: RejectReason): void {
+    this.send(client, { type: 'lg.rejected', reason });
+    this.connections.delete(client);
+    client.close(CLOSE_POLICY, reason);
   }
 
   /** Every message goes out through here, so no client's queue can grow without limit. */

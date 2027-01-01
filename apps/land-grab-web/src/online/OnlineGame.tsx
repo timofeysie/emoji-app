@@ -12,41 +12,56 @@ import {
 import { colorToHex } from "../game/boardView";
 import { GameScreen } from "../game/GameScreen";
 import { PlayerAvatarPreview } from "../game/PlayerProfileEditor";
-import { DEV_GAME_ID, OnlineSession } from "./onlineSession";
+import { OnlineSession } from "./onlineSession";
 import { INITIAL_ONLINE_STATE, type OnlineState, type RoundResult } from "./onlineState";
 
 const REJECT_TEXT: Record<RejectReason, string> = {
   update_required: "Update LandGrab to play online.",
-  game_not_found: "This game isn't running.",
+  game_not_found: "This game isn't running any more.",
   not_open: "This round has already started.",
   game_full: "This game is full.",
   already_joined: "You have already joined.",
   invalid_message: "The server didn't understand this version of LandGrab.",
+  removed: "The referee took you out of this game.",
+  game_closed: "The referee closed this game.",
+  replaced: "You are playing this game in another window.",
 };
+
+const RECONNECTING_TEXT = "Connection lost. Reconnecting…";
 
 export interface OnlineGameProps {
   serverUrl: string;
+  gameId: string;
   username: string;
   avatar: AvatarGrid | null;
-  onHome: () => void;
+  /** Back to the list of games. */
+  onLeave: () => void;
 }
 
-/** Online play: lobby, board and results, all following what the server says. */
-export function OnlineGame({ serverUrl, username, avatar, onHome }: OnlineGameProps) {
+/** One online game: lobby, board and results, all following what the server says. */
+export function OnlineGame({ serverUrl, gameId, username, avatar, onLeave }: OnlineGameProps) {
   const [state, setState] = useState<OnlineState>(INITIAL_ONLINE_STATE);
   const [attempt, setAttempt] = useState(0);
   const sessionRef = useRef<OnlineSession | null>(null);
 
   useEffect(() => {
     setState(INITIAL_ONLINE_STATE);
-    const session = new OnlineSession(serverUrl, DEV_GAME_ID, setState);
+    const session = new OnlineSession(serverUrl, gameId, setState);
     sessionRef.current = session;
     return () => session.close();
-  }, [serverUrl, attempt]);
+  }, [serverUrl, gameId, attempt]);
 
-  const { connection, rejected, game, playerId, round, result } = state;
+  const leave = () => {
+    sessionRef.current?.leave();
+    onLeave();
+  };
 
-  if (connection === "closed") {
+  const { connection, rejected, removed, game, playerId, round, result } = state;
+
+  const showsResults = game?.phase === "results" && round !== null && result !== null;
+
+  // A game closed after its last round still shows the results.
+  if (connection === "closed" && !(showsResults && rejected === "game_closed")) {
     return (
       <OnlineCard title={game ? "Connection lost" : "Can't connect"}>
         <p className="home-copy" role="alert">
@@ -60,7 +75,7 @@ export function OnlineGame({ serverUrl, username, avatar, onHome }: OnlineGamePr
           >
             Try again
           </button>
-          <HomeButton onHome={onHome} />
+          <GamesButton onClick={leave} />
         </div>
       </OnlineCard>
     );
@@ -71,7 +86,7 @@ export function OnlineGame({ serverUrl, username, avatar, onHome }: OnlineGamePr
       <OnlineCard title="Online">
         <p className="home-copy" role="status">Connecting…</p>
         <div className="home-menu">
-          <HomeButton onHome={onHome} />
+          <GamesButton onClick={leave} />
         </div>
       </OnlineCard>
     );
@@ -84,24 +99,30 @@ export function OnlineGame({ serverUrl, username, avatar, onHome }: OnlineGamePr
         playerId={playerId}
         onSteer={(direction) => sessionRef.current?.steer(direction)}
       >
-        <button type="button" className="online-leave-button" onClick={onHome}>
+        <button type="button" className="online-leave-button" onClick={leave}>
           Leave
         </button>
-        {playerId === null && game.phase === "playing" && (
+        {(connection === "reconnecting" || (playerId === null && game.phase === "playing")) && (
           <p className="online-watching" role="status">
-            Watching. You can join the next round.
+            {connection === "reconnecting"
+              ? RECONNECTING_TEXT
+              : removed
+                ? REJECT_TEXT.removed
+                : "Watching. You can join the next round."}
           </p>
         )}
-        <AlertDialog open={game.phase === "results" && result !== null} onOpenChange={onHome}>
+        <AlertDialog open={showsResults} onOpenChange={leave}>
           {result && (
             <AlertDialogContent data-testid="landgrab-online-results" className="dialog result-dialog">
               <AlertDialogHeader>
                 <AlertDialogTitle>{resultTitle(result)}</AlertDialogTitle>
               </AlertDialogHeader>
               <ResultList result={result} />
-              <p className="online-note">The lobby for the next round opens soon.</p>
+              <p className="online-note">
+                {rejected === "game_closed" ? REJECT_TEXT.game_closed : "Stay here to join the next round when the referee opens it."}
+              </p>
               <AlertDialogFooter>
-                <AlertDialogCancel onClick={onHome}>Home</AlertDialogCancel>
+                <AlertDialogCancel onClick={leave}>Leave</AlertDialogCancel>
               </AlertDialogFooter>
             </AlertDialogContent>
           )}
@@ -120,7 +141,8 @@ export function OnlineGame({ serverUrl, username, avatar, onHome }: OnlineGamePr
           <ResultList result={result} />
         </section>
       )}
-      {game.phase === "lobby" ? (
+      {game.countdownMs !== null && <Countdown ms={game.countdownMs} />}
+      {game.phase === "lobby" || game.phase === "countdown" ? (
         <>
           <section className="online-section" aria-label="Players">
             <h2>
@@ -136,18 +158,14 @@ export function OnlineGame({ serverUrl, username, avatar, onHome }: OnlineGamePr
             </ul>
           </section>
           <p className="online-note" role="status">
-            {rejected
-              ? REJECT_TEXT[rejected]
-              : joined
-                ? "You're in. The round starts soon, and bots fill the empty places."
-                : full
-                  ? REJECT_TEXT.game_full
-                  : "Join to play the next round."}
+            {connection === "reconnecting"
+              ? RECONNECTING_TEXT
+              : lobbyText({ removed, rejected, joined, full, counting: game.phase === "countdown" })}
           </p>
         </>
       ) : (
         <p className="home-copy" role="status">
-          {game.phase === "playing" ? "Loading the board…" : "Between rounds. The lobby opens soon."}
+          {game.phase === "playing" ? "Loading the board…" : "Waiting for the referee to open the game."}
         </p>
       )}
       <div className="home-menu">
@@ -155,19 +173,19 @@ export function OnlineGame({ serverUrl, username, avatar, onHome }: OnlineGamePr
           <button
             type="button"
             className="home-menu-button home-menu-button-primary"
-            disabled={joined || full}
+            disabled={joined || full || removed || connection !== "open"}
             onClick={() => sessionRef.current?.join(username, avatar)}
           >
             {joined ? "Joined" : "Join"}
           </button>
         )}
-        <HomeButton onHome={onHome} />
+        <GamesButton onClick={leave} />
       </div>
     </OnlineCard>
   );
 }
 
-function OnlineCard({ title, children }: { title: string; children: ReactNode }) {
+export function OnlineCard({ title, children }: { title: string; children: ReactNode }) {
   return (
     <main className="home-screen">
       <section className="home-card online-card" aria-labelledby="online-title">
@@ -179,12 +197,43 @@ function OnlineCard({ title, children }: { title: string; children: ReactNode })
   );
 }
 
-function HomeButton({ onHome }: { onHome: () => void }) {
+function GamesButton({ onClick }: { onClick: () => void }) {
   return (
-    <button type="button" className="home-menu-button" onClick={onHome}>
-      Home
+    <button type="button" className="home-menu-button" onClick={onClick}>
+      Leave
     </button>
   );
+}
+
+/** Whole seconds left, counted down here from what the server said. */
+function Countdown({ ms }: { ms: number }) {
+  const [left, setLeft] = useState(ms);
+  useEffect(() => {
+    const endsAt = performance.now() + ms;
+    const update = () => setLeft(Math.max(0, endsAt - performance.now()));
+    update();
+    const timer = setInterval(update, 100);
+    return () => clearInterval(timer);
+  }, [ms]);
+  return (
+    <p className="online-countdown" role="timer" aria-label="Seconds until the round starts">
+      {Math.ceil(left / 1000)}
+    </p>
+  );
+}
+
+function lobbyText(lobby: {
+  removed: boolean;
+  rejected: RejectReason | null;
+  joined: boolean;
+  full: boolean;
+  counting: boolean;
+}): string {
+  if (lobby.removed) return REJECT_TEXT.removed;
+  if (lobby.rejected) return REJECT_TEXT[lobby.rejected];
+  if (lobby.counting) return lobby.joined ? "Get ready!" : "The round is starting. You can watch, and join the next one.";
+  if (lobby.joined) return "You're in. The referee starts the round, and bots fill the empty places.";
+  return lobby.full ? REJECT_TEXT.game_full : "Join to play the next round.";
 }
 
 function ResultList({ result }: { result: RoundResult }) {

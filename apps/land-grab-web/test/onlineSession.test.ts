@@ -10,7 +10,7 @@ class FakeSocket {
   sent: string[] = [];
   onopen: (() => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
-  onclose: (() => void) | null = null;
+  onclose: ((event: { code: number }) => void) | null = null;
   constructor(readonly url: string) {
     FakeSocket.last = this;
   }
@@ -30,7 +30,7 @@ class FakeSocket {
 }
 
 const player = { id: "p1", name: "Ann", color: 1, avatar: null, isBot: false };
-const game = (phase: GameInfo["phase"]): GameInfo => ({ id: "dev", name: "Dev", phase, players: [player] });
+const game = (phase: GameInfo["phase"]): GameInfo => ({ id: "g1", name: "Test", phase, players: [player], countdownMs: null });
 const live = { id: "p1", head: { row: 0, col: 0 }, facing: "up" as const, alive: true, ownedCount: 1, ackSeq: 0 };
 
 describe("OnlineSession", () => {
@@ -39,13 +39,17 @@ describe("OnlineSession", () => {
   let socket: FakeSocket;
 
   beforeEach(() => {
+    vi.useFakeTimers();
+    window.sessionStorage.clear();
     vi.stubGlobal("WebSocket", FakeSocket);
-    session = new OnlineSession("https://game.example.com", "dev", (next) => (state = next));
+    session = new OnlineSession("https://game.example.com", "g1", (next) => (state = next));
     socket = FakeSocket.last;
     socket.onopen?.();
     socket.sent = [];
   });
   afterEach(() => {
+    session.close();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     state = undefined;
@@ -53,7 +57,7 @@ describe("OnlineSession", () => {
 
   function startRound() {
     socket.receive({ type: "lg.welcome", tickMs: 160, game: game("lobby") });
-    socket.receive({ type: "lg.joined", playerId: "p1" });
+    socket.receive({ type: "lg.joined", playerId: "p1", resumeToken: "secret" });
     socket.receive({ type: "lg.game", game: game("playing") });
     socket.receive({
       type: "lg.snapshot", tick: 0, rowCount: 2, colCount: 2, playerOrder: ["p1"], cells: [[0, 4, 1]], players: [live], chains: {},
@@ -66,9 +70,9 @@ describe("OnlineSession", () => {
   });
 
   it("says hello first, with a message the server accepts", () => {
-    new OnlineSession("http://localhost:3000", "dev", () => undefined);
+    new OnlineSession("http://localhost:3000", "g1", () => undefined);
     FakeSocket.last.onopen?.();
-    expect(FakeSocket.last.messages()).toEqual([expect.objectContaining({ type: "lg.hello", gameId: "dev" })]);
+    expect(FakeSocket.last.messages()).toEqual([expect.objectContaining({ type: "lg.hello", gameId: "g1" })]);
   });
 
   it("sends a held direction once per tick, and a new one at once", () => {
@@ -98,11 +102,67 @@ describe("OnlineSession", () => {
     expect(socket.readyState).toBe(3);
   });
 
-  it("reports a lost connection, but not one it closed itself", () => {
+  it("reconnects with its token after losing the connection, and counts inputs from 1 again", () => {
     startRound();
-    socket.onclose?.();
+    session.steer("left");
+    socket.onclose?.({ code: 1006 });
+    expect(state).toMatchObject({ connection: "reconnecting", playerId: "p1" });
+    expect(state?.round).not.toBeNull();
+
+    vi.advanceTimersByTime(1_000);
+    expect(FakeSocket.last).not.toBe(socket);
+    socket = FakeSocket.last;
+    socket.onopen?.();
+    socket.receive({ type: "lg.welcome", tickMs: 160, game: game("playing"), playerId: "p1" });
+    session.steer("up");
+    expect(state).toMatchObject({ connection: "open", playerId: "p1" });
+    expect(socket.messages()).toMatchObject([{ type: "lg.hello", resumeToken: "secret" }, { type: "lg.input", seq: 1 }]);
+  });
+
+  it("gives up after the time the server keeps the boat", () => {
+    startRound();
+    socket.onclose?.({ code: 1006 });
+    for (let i = 0; i < 40; i++) {
+      vi.advanceTimersByTime(1_000);
+      FakeSocket.last.onclose?.({ code: 1006 });
+    }
     expect(state?.connection).toBe("closed");
+    const last = FakeSocket.last;
+    vi.advanceTimersByTime(60_000);
+    expect(FakeSocket.last).toBe(last);
+  });
+
+  it("notices a round that has gone silent, but not a quiet lobby", () => {
+    socket.receive({ type: "lg.welcome", tickMs: 160, game: game("lobby") });
+    vi.advanceTimersByTime(60_000);
+    expect(state?.connection).toBe("open");
+    startRound();
+    vi.advanceTimersByTime(5_000);
+    expect(state?.connection).toBe("reconnecting");
+  });
+
+  it("doesn't try again when the server refuses, or when the first connection fails", () => {
+    startRound();
+    socket.receive({ type: "lg.rejected", reason: "replaced" });
+    socket.onclose?.({ code: 1008 });
+    expect(state).toMatchObject({ connection: "closed", rejected: "replaced" });
+
+    session = new OnlineSession("http://localhost:3000", "g2", (next) => (state = next));
+    FakeSocket.last.onclose?.({ code: 1006 });
+    expect(state?.connection).toBe("closed");
+  });
+
+  it("forgets its place when leaving, but not when only hanging up", () => {
+    const helloToken = () => {
+      session = new OnlineSession("http://localhost:3000", "g1", () => undefined);
+      FakeSocket.last.onopen?.();
+      return FakeSocket.last.messages()[0];
+    };
+    startRound();
     session.close();
-    expect(socket.onclose).toBeNull();
+    expect(helloToken()).toMatchObject({ resumeToken: "secret" });
+    session.leave();
+    session.close();
+    expect(helloToken()).not.toHaveProperty("resumeToken");
   });
 });

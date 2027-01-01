@@ -2,6 +2,7 @@ import { defineConfig, devices } from '@playwright/test';
 
 const API_PORT = 3100;
 const CLIENT_PORT = 5210;
+const LAND_GRAB_PORT = 5211;
 const STUB_LRS_PORT = 3101;
 const API_URL = `http://localhost:${API_PORT}`;
 const STUB_LRS_URL = `http://localhost:${STUB_LRS_PORT}`;
@@ -75,6 +76,14 @@ export default defineConfig({
         VITE_WS_URL: `ws://localhost:${API_PORT}/ws`,
         VITE_DISABLE_AUTH: 'true',
       },
+    },
+    {
+      command: `npx vite --port ${LAND_GRAB_PORT} --strictPort`,
+      cwd: '../apps/land-grab-web',
+      url: `http://localhost:${LAND_GRAB_PORT}`,
+      reuseExistingServer: !process.env['CI'],
+      timeout: 120_000,
+      env: { VITE_LAND_GRAB_SERVER_URL: API_URL },
     },
   ],
 });

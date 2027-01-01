@@ -3,6 +3,7 @@ import { createInitialGameState, stepGame, type PlayerConfig } from "@emoji-app/
 import {
   applyRuns,
   codeToCell,
+  defaultGameName,
   encodeRuns,
   gridToCodes,
   MAX_NAME_LENGTH,
@@ -66,5 +67,11 @@ describe("parseClientMessage", () => {
     expect(join({ name: "x".repeat(MAX_NAME_LENGTH + 1) })).toBeNull();
     expect(join({ avatar: new Array(63).fill(null) })).toBeNull();
     expect(join({ avatar: new Array(64).fill("red") })).toBeNull();
+  });
+});
+
+describe("defaultGameName", () => {
+  it("is the local time, zero-padded", () => {
+    expect(defaultGameName(new Date(2026, 0, 2, 3, 4))).toBe("2026-01-02-03-04");
   });
 });

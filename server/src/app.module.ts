@@ -36,6 +36,7 @@ import { LearningProgressService } from './learning/learning-progress.service';
 import { LeitnerPlanner } from './learning/leitner-planner';
 import { MeController } from './me.controller';
 import { LearnerService } from './learner.service';
+import { LandGrabGamesController } from './land-grab/land-grab-games.controller';
 import { LandGrabGamesService } from './land-grab/land-grab-games.service';
 import { LandGrabGateway } from './land-grab/land-grab.gateway';
 import { UserRepository } from './persistence/user.repository';
@@ -60,6 +61,7 @@ import { UserRepository } from './persistence/user.repository';
     YallaProgressController,
     YallaPracticeController,
     MeController,
+    LandGrabGamesController,
   ],
   providers: [
     ChatContextService,

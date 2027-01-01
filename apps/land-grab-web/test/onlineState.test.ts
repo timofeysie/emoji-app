@@ -27,7 +27,9 @@ const roster: RosterPlayer[] = ["p1", "p2", "p3", "p4"].map((id, place) => ({
   isBot: place > 0,
 }));
 
-const game = (phase: GamePhase, players = roster): GameInfo => ({ id: "g1", name: "Test", phase, players });
+const game = (phase: GamePhase, players = roster): GameInfo => ({
+  id: "g1", name: "Test", phase, players, countdownMs: phase === "countdown" ? 5000 : null,
+});
 
 const livePlayers = (state: GameState): LivePlayer[] =>
   state.playerOrder.map((id) => {
@@ -118,7 +120,7 @@ describe("applyServerMessage", () => {
   it("keeps the board for the results, then needs a new join in the next lobby", () => {
     const ended = play([
       { type: "lg.welcome", tickMs: 160, game: game("lobby", []) },
-      { type: "lg.joined", playerId: "p1" },
+      { type: "lg.joined", playerId: "p1", resumeToken: "t" },
       { type: "lg.game", game: game("lobby") },
       { type: "lg.game", game: game("playing") },
       snapshot(newMatch()),
@@ -150,5 +152,25 @@ describe("applyServerMessage", () => {
       { type: "lg.game", game: game("playing") },
     ], lobby);
     expect(othersRound).toMatchObject({ playerId: null, result: null });
+  });
+
+  it("takes the place the server gives back, and drops one it doesn't", () => {
+    const welcome = (playerId?: string): ServerMessage => ({ type: "lg.welcome", tickMs: 160, game: game("playing"), playerId });
+    const resumed = play([welcome("p1")]);
+    expect(resumed.playerId).toBe("p1");
+    expect(play([welcome()], resumed).playerId).toBeNull();
+  });
+
+  it("remembers being removed, until a new connection", () => {
+    const botTookOver = roster.map((player) => ({ ...player, isBot: true }));
+    const removed = play([
+      { type: "lg.welcome", tickMs: 160, game: game("lobby") },
+      { type: "lg.joined", playerId: "p1", resumeToken: "t" },
+      { type: "lg.game", game: game("playing", botTookOver) },
+      { type: "lg.rejected", reason: "removed" },
+      { type: "lg.game", game: game("playing", botTookOver) },
+    ]);
+    expect(removed).toMatchObject({ playerId: null, removed: true });
+    expect(play([{ type: "lg.welcome", tickMs: 160, game: game("lobby", []) }], removed).removed).toBe(false);
   });
 });

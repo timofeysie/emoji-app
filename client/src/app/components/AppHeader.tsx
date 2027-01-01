@@ -20,6 +20,7 @@ const NAV_LINKS = [
   { to: '/games', label: 'Games', signedIn: false },
   { to: '/players', label: 'Players', signedIn: true },
   { to: '/badges', label: 'Badges', signedIn: true },
+  { to: '/land-grab', label: 'LandGrab', signedIn: true },
   { to: '/lights', label: 'Lights', signedIn: false },
   { to: '/profile', label: 'Profile', signedIn: true },
 ] as const;
@@ -32,6 +33,7 @@ function viewTitleForPathname(pathname: string): string {
   if (pathname === '/players') return 'Players';
   if (pathname.startsWith('/players/')) return 'Player';
   if (pathname === '/badges') return 'Badges';
+  if (pathname === '/land-grab' || pathname.startsWith('/land-grab/')) return 'LandGrab';
   if (pathname === '/lights') return 'Lights';
   if (pathname === '/scenes') return 'Scenes';
   if (pathname === '/scheduled-scenes') return 'Scheduled Scenes';

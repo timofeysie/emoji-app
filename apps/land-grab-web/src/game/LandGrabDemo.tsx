@@ -23,7 +23,7 @@ import { colorToHex, type BoardView } from "./boardView";
 import { GameScreen } from "./GameScreen";
 import { CELL_SIZE } from "./LandGrabScene";
 import { HUMAN_ID, PracticeMatch } from "./practiceMatch";
-import { OnlineGame } from "../online/OnlineGame";
+import { OnlinePlay } from "../online/OnlinePlay";
 import { getGameServerUrl } from "../config";
 import {
   Dialog,
@@ -278,7 +278,7 @@ export function LandGrabDemo() {
       )}
 
       {screen === "online" && serverUrl && (
-        <OnlineGame serverUrl={serverUrl} username={resolveUsername(username)} avatar={avatar} onHome={goHome} />
+        <OnlinePlay serverUrl={serverUrl} username={resolveUsername(username)} avatar={avatar} onHome={goHome} />
       )}
 
       {screen === "replay" && replay && (

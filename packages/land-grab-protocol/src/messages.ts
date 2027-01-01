@@ -19,7 +19,7 @@ const count = z.number().int().nonnegative();
 const cellPosition = z.object({ row: count, col: count });
 const avatar = z.array(z.string().regex(/^#[0-9a-f]{6}$/i).nullable()).length(AVATAR_CELL_COUNT);
 
-/** `ready` and `countdown` arrive with the referee workflow (step 3). */
+/** See "Match lifecycle" in the plan. The referee moves a game between these. */
 export const gamePhaseSchema = z.enum(["ready", "lobby", "countdown", "playing", "results"]);
 export type GamePhase = z.infer<typeof gamePhaseSchema>;
 
@@ -32,6 +32,8 @@ export const clientMessageSchema = z.discriminatedUnion("type", [
     gameId: z.string().min(1).max(64),
     protocolVersion: z.number().int(),
     clientVersion: z.string().max(32),
+    /** From `lg.joined`, to take the same place back after losing the connection. */
+    resumeToken: z.string().max(64).optional(),
   }),
   /** Only accepted in `lobby`. A null avatar means the default one. */
   z.object({
@@ -81,6 +83,8 @@ const gameInfo = z.object({
   name: z.string(),
   phase: gamePhaseSchema,
   players: z.array(rosterPlayer),
+  /** Milliseconds left when this was sent, or null outside `countdown`. */
+  countdownMs: count.nullable(),
 });
 export type GameInfo = z.infer<typeof gameInfo>;
 
@@ -106,18 +110,30 @@ export const rejectReasonSchema = z.enum([
   "game_full",
   "already_joined",
   "invalid_message",
+  /** The referee took this person out of the game. */
+  "removed",
+  /** The referee closed the game. */
+  "game_closed",
+  /** The same player connected again from somewhere else. */
+  "replaced",
 ]);
 export type RejectReason = z.infer<typeof rejectReasonSchema>;
 
 export const serverMessageSchema = z.discriminatedUnion("type", [
   /** Reply to `lg.hello`. Run the game at `tickMs`, whatever the client was built with. */
-  z.object({ type: z.literal("lg.welcome"), tickMs: z.number().positive(), game: gameInfo }),
-  /** Reply to `lg.join`. */
-  z.object({ type: z.literal("lg.joined"), playerId: z.string() }),
+  z.object({
+    type: z.literal("lg.welcome"),
+    tickMs: z.number().positive(),
+    game: gameInfo,
+    /** The place a `resumeToken` won back, if it did. `seq` starts again from 1. */
+    playerId: z.string().optional(),
+  }),
+  /** Reply to `lg.join`. The token is secret: whoever has it can steer this boat. */
+  z.object({ type: z.literal("lg.joined"), playerId: z.string(), resumeToken: z.string() }),
   z.object({ type: z.literal("lg.rejected"), reason: rejectReasonSchema }),
   /** Sent to everyone connected whenever the phase or roster changes. */
   z.object({ type: z.literal("lg.game"), game: gameInfo }),
-  /** The full state: at the start, on connecting mid-round, and after missed ticks. */
+  /** The full state: at the start, on connecting during a round or its results, and after missed ticks. */
   z.object({
     type: z.literal("lg.snapshot"),
     tick: count,
@@ -138,6 +154,7 @@ export const serverMessageSchema = z.discriminatedUnion("type", [
     players: z.array(livePlayer),
     captures: z.array(z.object({ capturerId: z.string(), victimId: z.string() })),
   }),
+  /** The round is over. Also sent on connecting during `results`. */
   z.object({
     type: z.literal("lg.ended"),
     /** `error` is a fault in the server's tick loop. */
@@ -149,3 +166,30 @@ export const serverMessageSchema = z.discriminatedUnion("type", [
 ]);
 export type ServerMessage = z.infer<typeof serverMessageSchema>;
 export type EndReason = Extract<ServerMessage, { type: "lg.ended" }>["reason"];
+
+// ---- REST ----
+
+/** Create with POST, list with GET; the rest is under `/:gameId`. */
+export const LAND_GRAB_GAMES_PATH = "/api/land-grab/games";
+
+/** One game in the list. `ready` ones are only listed for referees. */
+export const gameSummarySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  phase: gamePhaseSchema,
+  /** People with a place, not counting bots. */
+  playerCount: count,
+});
+export type GameSummary = z.infer<typeof gameSummarySchema>;
+
+export const gameListSchema = z.object({ games: z.array(gameSummarySchema) });
+
+/** What a referee can do with `POST /:gameId/state`. */
+export const refereeActionSchema = z.enum(["open", "cancel", "start", "end"]);
+export type RefereeAction = z.infer<typeof refereeActionSchema>;
+
+/** `yyyy-mm-dd-hh-mm` in the caller's local time: what a game is called unless the referee types a name. */
+export function defaultGameName(now: Date = new Date()): string {
+  const parts = [now.getMonth() + 1, now.getDate(), now.getHours(), now.getMinutes()];
+  return [now.getFullYear(), ...parts.map((part) => String(part).padStart(2, "0"))].join("-");
+}

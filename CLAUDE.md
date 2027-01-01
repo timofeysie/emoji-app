@@ -55,6 +55,7 @@ In development, Vite proxies `/api` to `localhost:3000`. In production, Express 
 | `client/src/app/library/` | Library chapters (H2): `kogs.chapter.v1` Skillet schema, recipe, `library-api`, `ChapterDraftEditor`, sense suggestions, YALLA Remix/Edit/Archive actions |
 | `server/src/content/` | Draft rules (`game-draft.ts`, `chapter-draft.ts`, `kogs-chapter.ts`), `/api/content/drafts`, `ChapterDraftsService`, `/api/senses` and `/api/books` |
 | `server/src/learning/book-content.service.ts` | Async book content: built-in JSON books plus user books from Mongo, against the sense file merged with the `senses` collection and the pattern file merged with the `patterns` collection |
+| `server/src/land-grab/`, `client/src/app/land-grab/` | LandGrab multiplayer (docs/landgrab/multiplayer): games in memory, `/ws/land-grab`, referee endpoints, name filter; and the referee pages at `/land-grab` |
 | `server/src/main.ts` | Express server — `/api/chat` streaming endpoint + SPA static serving |
 
 ## Generative UI Pattern
