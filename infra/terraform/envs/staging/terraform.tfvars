@@ -9,7 +9,7 @@ land_grab_domain_name = "landgrab.kogs.link"
 
 # Pinned to the immutable tag created in pre-T0. CI in T8 will switch
 # to digest pinning.
-image_uri = "100641718971.dkr.ecr.ap-southeast-2.amazonaws.com/emoji-app:staging-2026-11-15a"
+image_uri = "100641718971.dkr.ecr.ap-southeast-2.amazonaws.com/emoji-app:staging-2027-01-02a"
 
 # Flipped to true after creating emoji-app/staging/openai-api-key in
 # Secrets Manager (see pre-T0 gap #1, resolved before T5).
