@@ -3,8 +3,9 @@
 # Terraform dependency cycle (alias needs the ALB; HTTPS needs the cert).
 
 resource "aws_acm_certificate" "app" {
-  domain_name       = var.certificate_domain_name
-  validation_method = "DNS"
+  domain_name               = var.certificate_domain_name
+  subject_alternative_names = var.additional_domain_names
+  validation_method         = "DNS"
 
   lifecycle {
     create_before_destroy = true

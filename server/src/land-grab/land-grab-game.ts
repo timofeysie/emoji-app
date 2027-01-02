@@ -10,15 +10,18 @@ import {
   MULTIPLAYER_ROW_COUNT,
   PLAYER_COLORS,
   PLAYERS_PER_GAME,
+  queueInput,
   RECONNECT_MS,
   setPlayerFacing,
   stepGame,
+  takeInput,
   TICK_MS,
   type AvatarGrid,
   type BotType,
   type ChainMap,
   type Direction,
   type GameState,
+  type QueuedInput,
 } from '@emoji-app/land-grab-core';
 import {
   encodeRuns,
@@ -102,6 +105,10 @@ export class LandGrabGame {
   private readonly connections = new Map<GameClient, Connection>();
   /** The last accepted `lg.input` `seq` of each player. */
   private readonly lastSeq = new Map<string, number>();
+  /** Accepted inputs waiting for their tick, by player id. */
+  private readonly queues = new Map<string, QueuedInput[]>();
+  /** The `seq` of each player's last input that has been played. */
+  private readonly playedSeq = new Map<string, number>();
 
   private state: GameState | null = null;
   /** The board as last sent, to work out what changed. */
@@ -111,6 +118,9 @@ export class LandGrabGame {
   private readonly idleTicks = new Map<string, number>();
   /** The last round's `lg.ended`, for anyone who connects during `results`. */
   private ended: ServerMessage | null = null;
+
+  /** How this round's ticks and inputs have kept time. See `logRound`. */
+  private timing = newTiming();
 
   private tickTimer: NodeJS.Timeout | null = null;
   private countdownTimer: NodeJS.Timeout | null = null;
@@ -218,15 +228,24 @@ export class LandGrabGame {
   }
 
   /**
-   * Steer. Takes effect on the next tick, and the last turn before a tick wins,
-   * as in offline practice. Old or repeated `seq` values are dropped.
+   * Steer on the tick the client meant it for, or on the next one if that has
+   * passed. Old or repeated `seq` values are dropped.
    */
-  input(client: GameClient, seq: number, direction: Direction): void {
+  input(client: GameClient, seq: number, tick: number, direction: Direction): void {
     const playerId = this.connections.get(client)?.playerId;
     if (!playerId || !this.state || this.phase !== 'playing') return;
     if (seq <= (this.lastSeq.get(playerId) ?? 0)) return;
     this.lastSeq.set(playerId, seq);
-    setPlayerFacing(this.state, playerId, direction);
+    const queue = this.queues.get(playerId) ?? [];
+    this.queues.set(playerId, queue);
+    queueInput(queue, { seq, tick, direction }, this.state.tick);
+    if (tick <= this.state.tick) this.timing.lateInputs += 1;
+    this.timing.inputs += 1;
+  }
+
+  /** Answer a client that is measuring its round trip. */
+  pong(client: GameClient, id: number): void {
+    this.send(client, { type: 'lg.pong', id });
   }
 
   // ---- Referee ----
@@ -318,19 +337,25 @@ export class LandGrabGame {
     this.codes = gridToCodes(this.state.grid, this.state.playerOrder);
     this.chains = {};
     this.lastSeq.clear();
+    this.queues.clear();
+    this.playedSeq.clear();
     this.idleTicks.clear();
+    this.timing = newTiming();
     for (const connection of this.connections.values()) connection.missedTicks = false;
 
     this.phase = 'playing';
     this.broadcastInfo();
     this.broadcast(this.snapshot(this.state));
+    this.timing.lastTickAt = performance.now();
     this.tickTimer = setInterval(() => this.tick(), TICK_MS);
   }
 
   private tick(): void {
     if (!this.state) return;
+    const startedAt = performance.now();
     // The badge game runs in this process too: a fault here must not stop it.
     try {
+      this.playInputs(this.state);
       this.startIdleBoats(this.state);
       const state = stepGame(this.state);
       this.state = state;
@@ -347,11 +372,49 @@ export class LandGrabGame {
         players: this.livePlayers(state),
         captures: state.captureEvents,
       });
+      this.timeTick(startedAt);
       if (state.winnerId) this.end('winner');
     } catch (error) {
       console.error(`[LANDGRAB] server | tick_failed | gameId=${this.id}`, error);
       this.end('error');
     }
+  }
+
+  /** Steer each person's boat with the input meant for the coming tick. */
+  private playInputs(state: GameState): void {
+    for (const [id, queue] of this.queues) {
+      const input = takeInput(queue, state.tick + 1);
+      if (!input) continue;
+      setPlayerFacing(state, id, input.direction);
+      this.playedSeq.set(id, input.seq);
+    }
+  }
+
+  /** Forget a player's inputs, when someone else takes the helm. */
+  private clearInputs(playerId: string): void {
+    this.lastSeq.delete(playerId);
+    this.queues.delete(playerId);
+    this.playedSeq.delete(playerId);
+  }
+
+  private timeTick(startedAt: number): void {
+    const { timing } = this;
+    const workMs = performance.now() - startedAt;
+    timing.ticks += 1;
+    timing.workMs += workMs;
+    timing.maxWorkMs = Math.max(timing.maxWorkMs, workMs);
+    timing.maxGapMs = Math.max(timing.maxGapMs, startedAt - timing.lastTickAt);
+    timing.lastTickAt = startedAt;
+  }
+
+  /** One line per round, to see how the server and the players' connections coped. */
+  private logRound(reason: EndReason): void {
+    const { ticks, workMs, maxWorkMs, maxGapMs, inputs, lateInputs } = this.timing;
+    console.log(
+      `[LANDGRAB] server | round_ended | gameId=${this.id} reason=${reason} ticks=${ticks}` +
+        ` tickMeanMs=${(workMs / Math.max(1, ticks)).toFixed(2)} tickMaxMs=${maxWorkMs.toFixed(1)}` +
+        ` gapMaxMs=${maxGapMs.toFixed(0)} inputs=${inputs} lateInputs=${lateInputs}`,
+    );
   }
 
   /** Nobody sits out a round: a boat with no first input sets off the way it faces. */
@@ -369,6 +432,7 @@ export class LandGrabGame {
     const state = this.state;
     if (this.phase !== 'playing' || !state) return;
     this.stopTicking();
+    this.logRound(reason);
     this.phase = 'results';
     // Whoever is behind still gets to see the final board.
     for (const [client, connection] of this.connections) {
@@ -433,7 +497,7 @@ export class LandGrabGame {
     if (seat.awayTimer) clearTimeout(seat.awayTimer);
     seat.awayTimer = null;
     seat.client = client;
-    this.lastSeq.delete(playerId);
+    this.clearInputs(playerId);
     if (old) this.refuse(old, 'replaced');
     if (this.phase === 'countdown' || this.phase === 'playing') {
       this.setBotSteers(playerId, false);
@@ -472,6 +536,8 @@ export class LandGrabGame {
   private setBotSteers(playerId: string, isBot: boolean): void {
     const player = this.state?.players[playerId];
     if (player) player.autopilot = isBot;
+    // A turn still queued would fight the bot.
+    if (isBot) this.clearInputs(playerId);
     this.updateRosterPlayer(playerId, { isBot });
   }
 
@@ -489,8 +555,8 @@ export class LandGrabGame {
 
   private livePlayers(state: GameState): LivePlayer[] {
     return state.playerOrder.map((id) => {
-      const { head, facing, alive, ownedCount } = state.players[id];
-      return { id, head, facing, alive, ownedCount, ackSeq: this.lastSeq.get(id) ?? 0 };
+      const { head, facing, alive, ownedCount, hasStarted } = state.players[id];
+      return { id, head, facing, alive, ownedCount, started: hasStarted, ackSeq: this.playedSeq.get(id) ?? 0 };
     });
   }
 
@@ -559,6 +625,10 @@ export class LandGrabGame {
     console.warn(`[LANDGRAB] server | client_dropped | gameId=${this.id} reason=${reason}`);
     client.terminate();
   }
+}
+
+function newTiming() {
+  return { ticks: 0, workMs: 0, maxWorkMs: 0, maxGapMs: 0, lastTickAt: 0, inputs: 0, lateInputs: 0 };
 }
 
 function playerIdOf(place: number): string {

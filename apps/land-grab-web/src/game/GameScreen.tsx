@@ -26,15 +26,17 @@ export interface GameScreenProps {
   onSteer: (direction: Direction) => void;
   /** Set for offline practice, which plays its ticks on the scene's clock. */
   timer?: SceneTimer;
+  /** Glide the other boats from cell to cell over this long. Without it they jump. */
+  slideMs?: number;
   /** Anything else to show over the board. */
   children?: ReactNode;
 }
 
 /**
  * The full-screen board, leaderboard and steering, for one match. The board size,
- * `playerId` and timer interval are fixed when it mounts, so give each match its own `key`.
+ * `playerId`, timer interval and `slideMs` are fixed when it mounts, so give each match its own `key`.
  */
-export function GameScreen({ view, playerId, onSteer, timer, children }: GameScreenProps) {
+export function GameScreen({ view, playerId, onSteer, timer, slideMs, children }: GameScreenProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<LandGrabScene | null>(null);
   // Long-lived listeners read the latest props from here.
@@ -47,6 +49,7 @@ export function GameScreen({ view, playerId, onSteer, timer, children }: GameScr
       firstView,
       playerId,
       firstTimer && { everyMs: firstTimer.everyMs, run: () => latest.current.timer?.run() },
+      slideMs,
     );
     const game = new Phaser.Game({
       type: Phaser.AUTO,
@@ -61,7 +64,7 @@ export function GameScreen({ view, playerId, onSteer, timer, children }: GameScr
       sceneRef.current = null;
       game.destroy(true);
     };
-  }, [playerId]);
+  }, [playerId, slideMs]);
 
   useEffect(() => {
     sceneRef.current?.show(view);

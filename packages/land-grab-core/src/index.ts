@@ -5,6 +5,7 @@ export * from "./config";
 export * from "./gameRecord";
 export * from "./geometry";
 export * from "./grid";
+export * from "./inputQueue";
 export * from "./invaderStrategy";
 export * from "./pixelAvatar";
 export * from "./recordStats";

@@ -1,7 +1,8 @@
 # LandGrab multiplayer plan
 
 **Status: 2 January 2027.** Steps 1 (server foundations), 2 (two browsers, one match) and 3
-(referee and complete matches) are built. The rest is still a plan.
+(referee and complete matches) are built. Step 4's code is built, but not yet deployed or measured
+on AWS. The rest is still a plan.
 
 This doc gathers what the other docs already say about multiplayer LandGrab, checks it
 against the current code, and lists what still needs deciding. Each item is one of:
@@ -259,7 +260,7 @@ referee, and the server checks only their length. LandGrab players type their ow
 
 ## Protocol draft (proposed)
 
-**Built in steps 1 and 3** (`packages/land-grab-protocol`, which is the reference): everything
+**Built in steps 1, 3 and 4** (`packages/land-grab-protocol`, which is the reference): everything
 below except `lg.report`, which comes in step 5.
 
 JSON over `wss://<host>/ws/land-grab`. Move to binary only if measurements call for it.
@@ -271,6 +272,7 @@ JSON over `wss://<host>/ws/land-grab`. Move to binary only if measurements call 
 | `lg.hello` | `gameId`, `protocolVersion`, `clientVersion`, `resumeToken?` | First message on every connection. Doesn't join |
 | `lg.join` | `name`, `avatar` | Only accepted in `lobby` |
 | `lg.input` | `seq`, `tick`, `direction` | `tick` is the tick the client meant it for |
+| `lg.ping` | `id` | Once a second, to measure the round trip |
 | `lg.report` | `playerId` | Counts towards auto-kick |
 | `lg.leave` | none | A bot takes over at once |
 
@@ -283,7 +285,8 @@ JSON over `wss://<host>/ws/land-grab`. Move to binary only if measurements call 
 | `lg.rejected` | `reason` | For example `update_required`, `game_not_found`, `not_open`, `game_full`, `removed`, `game_closed` or `replaced` (the same player connected again) |
 | `lg.game` | name, phase, players, countdown | Sent on change, to everyone connected to that game |
 | `lg.snapshot` | tick, board size, full grid, all players | On match start, reconnect or a missed tick |
-| `lg.tick` | tick, changed cells, players, captures | Every tick. `ackSeq` is on each player, so everyone gets the same message |
+| `lg.tick` | tick, changed cells, players, captures | Every tick. Each player has `ackSeq`, the last input the server has *played*, so everyone gets the same message |
+| `lg.pong` | `id` | Reply to `lg.ping` |
 | `lg.ended` | winner, final scores, reason | `reason` is `winner`, `referee`, `no_people` or `error` (a server fault). `winner` is null unless the reason is `winner` |
 
 Cells are sent as runs of `[start, length, code]`, numbered row by row (`cells.ts`).
@@ -318,7 +321,20 @@ Proposed approach:
 4. To correct, the client replays **ticks**, including those with no input, and not just
    unconfirmed inputs.
 
-Build this after the basic version works, so we can compare the two on real connections.
+**Built in step 4:**
+
+- `inputQueue.ts` in `land-grab-core` decides which tick a turn lands on. Server and client both use
+  it. Late turns play one per tick, in order. A client can aim at most `MAX_INPUT_LEAD_TICKS` (8) ahead.
+- `prediction.ts` in `land-grab-web` runs the boat ahead by the measured round trip plus 30 ms, and
+  replays it from every server tick. It knows the movement rules but not other boats, so a stand-off or
+  a capture is corrected when the server reports it.
+- The boat's wake is drawn ahead with it. Land, captures and scores wait for the server.
+- Other boats glide between cells.
+- `?stats` in the address shows the delay and corrections, and can turn prediction off to compare.
+
+In simulated tests, every turn landed where it was shown at round trips from 2 to 600 ms. In a real
+browser behind a simulated 150–190 ms round trip, 40 turns needed no corrections. Real connections
+are still to be tested.
 
 ### Tick rate
 
@@ -376,7 +392,12 @@ Move LandGrab to its own ECS service behind the same ALB if it needs its own sch
 load tests show one game slowing the other. Keeping the module separate makes that easier.
 
 Clients should use a LandGrab hostname (for example `landgrab.kogs.link`) from the start,
-because the URL is built into installed apps. That needs a DNS record and certificate entry.
+because the URL is built into installed apps.
+
+**Built in step 4:** Terraform adds `landgrab.kogs.link` to the certificate and DNS
+(`land_grab_domain_name`). On that hostname (`LAND_GRAB_HOST`) the server shows the LandGrab player
+page instead of emoji-app. The page is built into the same image and plays on the server it came from.
+Referees keep using emoji-app.
 
 ## Safety and store requirements
 

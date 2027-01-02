@@ -10,6 +10,10 @@ Step-by-step commands for the first two routes already exist and aren't repeated
 
 External facts (limits, prices, policies) were checked on 29 December 2026.
 
+To test multiplayer on Android phones, follow the checklist in
+[LandGrab multiplayer](../../terraform/workflow.md#landgrab-multiplayer). The sync command there also
+sets the game server. The plain one below makes an app for offline practice only.
+
 ## Recommendation
 
 1. **Android testers: EAS internal distribution (APK link).** It is already configured, free,

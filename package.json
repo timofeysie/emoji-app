@@ -38,6 +38,8 @@
     "test:land-grab": "npm run test --workspace @emoji-app/land-grab-core && npm run test --workspace @emoji-app/land-grab-protocol",
     "test:land-grab-web": "npm run test --workspace @emoji-app/land-grab-web",
     "typecheck:land-grab": "npm run typecheck --workspace @emoji-app/land-grab-core && npm run typecheck --workspace @emoji-app/land-grab-protocol && npm run typecheck --workspace @emoji-app/land-grab-web && npm run typecheck --workspace @emoji-app/land-grab-mobile",
+    "load:land-grab": "node scripts/land-grab-load.mjs",
+    "delay:land-grab": "node scripts/land-grab-delay.mjs",
     "export:land-grab-mobile": "npm run export --workspace @emoji-app/land-grab-mobile"
   },
   "dependencies": {

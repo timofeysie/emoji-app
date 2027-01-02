@@ -41,13 +41,15 @@ export const clientMessageSchema = z.discriminatedUnion("type", [
     name: z.string().trim().min(1).max(MAX_NAME_LENGTH),
     avatar: avatar.nullable(),
   }),
-  /** `tick` is the tick the client meant it for; `seq` rises with every input. */
+  /** `tick` is the tick it is meant for (see core's `inputQueue.ts`); `seq` rises with every input. */
   z.object({
     type: z.literal("lg.input"),
     seq: z.number().int().positive(),
     tick: count,
     direction,
   }),
+  /** Answered at once with `lg.pong`, to measure the round trip. `id` is the client's own. */
+  z.object({ type: z.literal("lg.ping"), id: count }),
   /** Give up the place; a bot takes over at once. */
   z.object({ type: z.literal("lg.leave") }),
 ]);
@@ -95,7 +97,9 @@ const livePlayer = z.object({
   facing: direction,
   alive: z.boolean(),
   ownedCount: count,
-  /** The last `lg.input` `seq` the server accepted from this player; 0 for none. */
+  /** False while the boat waits at home for a first input. */
+  started: z.boolean(),
+  /** The last `lg.input` `seq` the server has played for this player; 0 for none. Later ones are still queued. */
   ackSeq: count,
 });
 export type LivePlayer = z.infer<typeof livePlayer>;
@@ -154,6 +158,8 @@ export const serverMessageSchema = z.discriminatedUnion("type", [
     players: z.array(livePlayer),
     captures: z.array(z.object({ capturerId: z.string(), victimId: z.string() })),
   }),
+  /** Reply to `lg.ping`. */
+  z.object({ type: z.literal("lg.pong"), id: count }),
   /** The round is over. Also sent on connecting during `results`. */
   z.object({
     type: z.literal("lg.ended"),

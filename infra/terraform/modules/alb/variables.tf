@@ -47,3 +47,9 @@ variable "alb_idle_timeout" {
   type        = number
   default     = 300
 }
+
+variable "additional_dns_names" {
+  description = "More public FQDNs that point at this ALB. Each must be on the certificate."
+  type        = list(string)
+  default     = []
+}

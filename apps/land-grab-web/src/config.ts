@@ -16,5 +16,6 @@ export function getGameServerUrl(): string | undefined {
     import.meta.env["VITE_LAND_GRAB_SERVER_URL"] ??
     (import.meta.env.DEV ? DEV_SERVER_URL : undefined);
   const normalized = value?.trim();
-  return normalized || undefined;
+  // The server that serves this page is also the game server (see the Dockerfile).
+  return normalized === "same-origin" ? window.location.origin : normalized || undefined;
 }

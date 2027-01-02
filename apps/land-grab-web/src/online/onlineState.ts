@@ -1,4 +1,4 @@
-import { applyCaptureEvents, clearDeadChains, type CellState, type ChainMap } from "@emoji-app/land-grab-core";
+import { applyCaptureEvents, clearDeadChains, TICK_MS, type CellState, type ChainMap } from "@emoji-app/land-grab-core";
 import {
   applyRuns,
   codeToCell,
@@ -18,6 +18,8 @@ export interface OnlineRound {
   codes: number[];
   /** What the codes stand for. */
   playerOrder: string[];
+  /** The players as sent, for predicting this person's boat. */
+  live: LivePlayer[];
   view: BoardView;
 }
 
@@ -37,6 +39,8 @@ export interface OnlineState {
   /** The referee took this person out, so they can't join again. */
   removed: boolean;
   game: GameInfo | null;
+  /** Milliseconds per tick, as the server runs it. */
+  tickMs: number;
   /** This person's place, or `null` while they are only watching. */
   playerId: string | null;
   /** Kept after the round ends, until the lobby opens again. */
@@ -50,6 +54,7 @@ export const INITIAL_ONLINE_STATE: OnlineState = {
   rejected: null,
   removed: false,
   game: null,
+  tickMs: TICK_MS,
   playerId: null,
   round: null,
   result: null,
@@ -60,7 +65,7 @@ export function applyServerMessage(state: OnlineState, message: ServerMessage): 
   switch (message.type) {
     case "lg.welcome":
       return withGame(
-        { ...state, connection: "open", removed: false, playerId: message.playerId ?? null },
+        { ...state, connection: "open", removed: false, tickMs: message.tickMs, playerId: message.playerId ?? null },
         message.game,
       );
     case "lg.game":
@@ -76,7 +81,7 @@ export function applyServerMessage(state: OnlineState, message: ServerMessage): 
       applyRuns(codes, message.cells);
       const players = boardPlayers(message.players, state.game?.players ?? []);
       const view = boardView({ rowCount, colCount, codes, playerOrder, players, chains, headHistory: {} });
-      return { ...state, round: { tick, codes, playerOrder, view } };
+      return { ...state, round: { tick, codes, playerOrder, live: message.players, view } };
     }
 
     case "lg.tick": {
@@ -88,8 +93,12 @@ export function applyServerMessage(state: OnlineState, message: ServerMessage): 
       const alive = new Set(players.filter((player) => player.alive).map((player) => player.id));
       const chains = clearDeadChains(applyCaptureEvents(previous.chains, message.captures), alive);
       const view = boardView({ ...previous, codes, playerOrder, players, chains });
-      return { ...state, round: { tick: message.tick, codes, playerOrder, view } };
+      return { ...state, round: { tick: message.tick, codes, playerOrder, live: message.players, view } };
     }
+
+    // Only `OnlineSession` needs these.
+    case "lg.pong":
+      return state;
 
     case "lg.ended": {
       const roster = new Map(state.game?.players.map((player) => [player.id, player]));

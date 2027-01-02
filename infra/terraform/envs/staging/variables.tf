@@ -73,3 +73,8 @@ variable "enable_container_insights" {
   type        = bool
   default     = false
 }
+
+variable "land_grab_domain_name" {
+  description = "Public hostname of the LandGrab player page and game server (same service as emoji-app)."
+  type        = string
+}

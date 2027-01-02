@@ -27,6 +27,12 @@ export const RECONNECT_MS = 30_000;
 /** How long a person's boat may sit at home before it sets off by itself. */
 export const IDLE_START_MS = 5_000;
 
+/**
+ * How far ahead of the server a client may run its own boat, to hide network
+ * delay. At 160 ms per tick this covers a round trip of about a second.
+ */
+export const MAX_INPUT_LEAD_TICKS = 8;
+
 /** One packed `0xRRGGBB` color per place. The first four match offline practice. */
 export const PLAYER_COLORS: readonly number[] = [
   0x38bdf8, // sky

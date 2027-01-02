@@ -139,11 +139,43 @@ describe('LandGrabGame round', () => {
     jest.advanceTimersByTime(TICK_MS);
     expect(me()).toMatchObject({ head: home, ackSeq: 0 }); // still until the first input
 
-    game.input(ada, 2, 'left');
-    game.input(ada, 2, 'right');
-    game.input(ada, 1, 'right');
+    game.input(ada, 2, 1, 'left');
+    game.input(ada, 2, 1, 'right');
+    game.input(ada, 1, 1, 'right');
     jest.advanceTimersByTime(TICK_MS);
     expect(me()).toMatchObject({ head: { row: home.row, col: home.col - 1 }, facing: 'left', ackSeq: 2 });
+  });
+
+  it('plays an input on the tick it is meant for, and says so only then', () => {
+    newGame();
+    const ada = joined();
+    startRound();
+    const me = () => ada.last('lg.tick').players[0];
+    const home = ada.last('lg.snapshot').players[0].head;
+    game.input(ada, 1, 2, 'left');
+    game.input(ada, 2, 4, 'up');
+    jest.advanceTimersByTime(TICK_MS);
+    expect(me()).toMatchObject({ head: home, started: false, ackSeq: 0 });
+    jest.advanceTimersByTime(TICK_MS);
+    expect(me()).toMatchObject({ head: { row: home.row, col: home.col - 1 }, started: true, ackSeq: 1 });
+    jest.advanceTimersByTime(TICK_MS);
+    expect(me()).toMatchObject({ facing: 'left', ackSeq: 1 });
+    jest.advanceTimersByTime(TICK_MS);
+    expect(me()).toMatchObject({ facing: 'up', ackSeq: 2 });
+  });
+
+  it('forgets queued turns when a bot takes over', () => {
+    newGame();
+    joined('Bo');
+    const ada = joined('Ada');
+    startRound();
+    game.input(ada, 1, 5, 'left');
+    const { resumeToken } = ada.last('lg.joined');
+    game.disconnect(ada);
+    const again = new FakeClient();
+    game.connect(again, resumeToken);
+    jest.advanceTimersByTime(TICK_MS * 6);
+    expect(again.last('lg.tick').players[1].ackSeq).toBe(0);
   });
 
   it('ignores input from someone without a place', () => {
@@ -151,7 +183,7 @@ describe('LandGrabGame round', () => {
     const ada = joined();
     const watcher = connected();
     startRound();
-    game.input(watcher, 1, 'left');
+    game.input(watcher, 1, 1, 'left');
     jest.advanceTimersByTime(TICK_MS);
     expect(ada.last('lg.tick').players.every((p) => p.ackSeq === 0)).toBe(true);
   });
@@ -374,7 +406,7 @@ describe('LandGrabGame reconnect', () => {
     const ada = joined('Ada');
     const watcher = connected();
     startRound();
-    game.input(ada, 9, 'left');
+    game.input(ada, 9, 1, 'left');
     game.disconnect(ada);
     expect(watcher.last('lg.game').game.players[0]).toMatchObject({ name: 'Ada', isBot: true });
     jest.advanceTimersByTime(RECONNECT_MS - 1_000);
@@ -385,7 +417,7 @@ describe('LandGrabGame reconnect', () => {
     expect(again.messages[1].type).toBe('lg.snapshot');
     expect(watcher.last('lg.game').game.players[0].isBot).toBe(false);
     // A new connection counts its inputs from 1 again.
-    game.input(again, 1, 'left');
+    game.input(again, 1, 1, 'left');
     jest.advanceTimersByTime(TICK_MS);
     expect(again.last('lg.tick').players[0].ackSeq).toBe(1);
     jest.advanceTimersByTime(RECONNECT_MS);
@@ -475,7 +507,7 @@ describe('LandGrabGame idle players', () => {
     // Nothing else moves, so no bot can sink them first.
     jest.spyOn(corejs(), 'stepGame').mockImplementation((state) => ({ ...state, tick: state.tick + 1 }));
     const steer = jest.spyOn(corejs(), 'setPlayerFacing');
-    game.input(ada, 1, 'left');
+    game.input(ada, 1, 1, 'left');
     jest.advanceTimersByTime(IDLE_START_MS);
     expect(steer).toHaveBeenCalledTimes(1);
     jest.advanceTimersByTime(TICK_MS * 20);

@@ -27,6 +27,9 @@ const REJECT_TEXT: Record<RejectReason, string> = {
   replaced: "You are playing this game in another window.",
 };
 
+/** For testers: add `?stats` to the address to see the delay and turn prediction off. */
+const SHOW_STATS = new URLSearchParams(window.location.search).has("stats");
+
 const RECONNECTING_TEXT = "Connection lost. Reconnecting…";
 
 export interface OnlineGameProps {
@@ -98,7 +101,9 @@ export function OnlineGame({ serverUrl, gameId, username, avatar, onLeave }: Onl
         view={round.view}
         playerId={playerId}
         onSteer={(direction) => sessionRef.current?.steer(direction)}
+        slideMs={state.tickMs}
       >
+        {SHOW_STATS && <ConnectionStats session={sessionRef.current} />}
         <button type="button" className="online-leave-button" onClick={leave}>
           Leave
         </button>
@@ -194,6 +199,31 @@ export function OnlineCard({ title, children }: { title: string; children: React
         {children}
       </section>
     </main>
+  );
+}
+
+function ConnectionStats({ session }: { session: OnlineSession | null }) {
+  const [predicting, setPredicting] = useState(true);
+  useEffect(() => session?.setPredicting(predicting), [session, predicting]);
+  const { delayMs, corrections } = session?.stats() ?? { delayMs: null, corrections: 0 };
+  return (
+    <div className="online-stats" data-testid="landgrab-online-stats">
+      <span>
+        Delay {delayMs === null ? "…" : `${Math.round(delayMs)} ms`} · {corrections} corrections
+      </span>
+      <label>
+        <input
+          type="checkbox"
+          checked={predicting}
+          onChange={(event) => {
+            setPredicting(event.target.checked);
+            // The steering keys do nothing while a form control has the focus.
+            event.target.blur();
+          }}
+        />
+        Hide delay
+      </label>
+    </div>
   );
 }
 

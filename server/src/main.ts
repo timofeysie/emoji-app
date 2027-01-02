@@ -9,6 +9,7 @@ import { WebSocketServer } from 'ws';
 import { AppModule } from './app.module';
 import { BadgeStateService } from './badge-state.service';
 import { LAND_GRAB_MAX_MESSAGE_BYTES, LAND_GRAB_WS_PATH, LandGrabGateway } from './land-grab/land-grab.gateway';
+import { serveLandGrabPage } from './land-grab/land-grab-page';
 import { routeWebSocketUpgrades } from './ws-upgrade-router';
 import { requestLoggingMiddleware } from './request-logging.middleware';
 import { APP_VERSION } from './app-version';
@@ -30,6 +31,8 @@ async function bootstrap(): Promise<void> {
   expressApp.use('/api/chat', express.json({ limit: CHAT_BODY_LIMIT_BYTES }));
   expressApp.use(express.json());
   expressApp.use(requestLoggingMiddleware);
+
+  serveLandGrabPage(expressApp, path.join(__dirname, 'land-grab-web', 'index.html'));
 
   // Serve the Vite-built SPA BEFORE Nest attaches its router. Otherwise Nest handles
   // unmatched GET routes first and returns JSON 404 ("Cannot GET /") instead of index.html.

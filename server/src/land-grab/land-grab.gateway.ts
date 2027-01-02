@@ -97,8 +97,10 @@ export class LandGrabGateway {
         return;
       }
       case 'lg.input':
-        // `message.tick` is for hiding network delay (step 4).
-        game.input(socket, message.seq, message.direction);
+        game.input(socket, message.seq, message.tick, message.direction);
+        return;
+      case 'lg.ping':
+        game.pong(socket, message.id);
         return;
       case 'lg.leave':
         game.leave(socket);

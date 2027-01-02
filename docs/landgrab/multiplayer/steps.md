@@ -2,7 +2,7 @@
 
 The order of work, in brief. The details are in [`multiplayer-plan.md`](multiplayer-plan.md).
 
-**Status:** steps 1 to 3 are done. A step is finished when its *done when* check in
+**Status:** steps 1 to 3 are done. Step 4's code is built; deploying and measuring are left. A step is finished when its *done when* check in
 [Build steps](multiplayer-plan.md#build-steps-proposed) passes.
 
 ## 1. Server foundations
@@ -42,11 +42,38 @@ choose **Play online** and pick the game.
 
 ## 4. Staging and delay test
 
-- [ ] Set up the LandGrab hostname and deploy: [Hosting](multiplayer-plan.md#hosting)
-- [ ] Load test on the real Fargate task: [Measurements](multiplayer-plan.md#measurements)
-- [ ] Play from Korea and Australia, add prediction, and adjust the tick rate:
-  [Hiding network delay](multiplayer-plan.md#hiding-network-delay),
+- [x] Set up the LandGrab hostname in Terraform, and serve the player page there:
+  [Hosting](multiplayer-plan.md#hosting)
+- [x] Add prediction: [Hiding network delay](multiplayer-plan.md#hiding-network-delay)
+- [x] Write the load test and a local delay simulator
+- [ ] Deploy
+- [ ] Load test on the real Fargate task, then set a limit on games at once:
+  [Measurements](multiplayer-plan.md#measurements)
+- [ ] Play from Korea and Australia, and adjust the tick rate:
   [Tick rate](multiplayer-plan.md#tick-rate)
+
+**Deploy, and test on Android phones,** with the checklist in
+[LandGrab multiplayer](../../terraform/workflow.md#landgrab-multiplayer) in the staging workflow.
+
+**Load test.** Take the referee's access token from a signed-in emoji-app tab: any `/api` request's
+`Authorization` header, without `Bearer`. Raise `--games` until the tick gaps or `/api/badges` get
+worse. The server also logs one `round_ended` line per round, with tick times and late inputs.
+
+```sh
+LAND_GRAB_TOKEN=... npm run load:land-grab -- --url https://landgrab.kogs.link --games 1,2,4,8
+aws logs tail /ecs/emoji-staging-task --since 10m --region ap-southeast-2 | grep round_ended
+```
+
+**Delay test.** Testers open `https://landgrab.kogs.link/?stats`. It shows their delay and how often
+the server corrected their boat, and **Hide delay** turns prediction off to compare. Write down each
+tester's delay, corrections and opinion. Then change `TICK_MS` in the game config if needed.
+
+To feel a slow connection locally, with `npm run dev` running:
+
+```sh
+npm run delay:land-grab -- --rtt 150
+VITE_LAND_GRAB_SERVER_URL=http://localhost:3001 npm run dev:land-grab-web    # then open it with ?stats
+```
 
 **The proof of concept is complete here.**
 

@@ -33,8 +33,8 @@ const game = (phase: GamePhase, players = roster): GameInfo => ({
 
 const livePlayers = (state: GameState): LivePlayer[] =>
   state.playerOrder.map((id) => {
-    const { head, facing, alive, ownedCount } = state.players[id];
-    return { id, head, facing, alive, ownedCount, ackSeq: 0 };
+    const { head, facing, alive, ownedCount, hasStarted } = state.players[id];
+    return { id, head, facing, alive, ownedCount, started: hasStarted, ackSeq: 0 };
   });
 
 const snapshot = (state: GameState, chains: ChainMap = {}): ServerMessage => ({

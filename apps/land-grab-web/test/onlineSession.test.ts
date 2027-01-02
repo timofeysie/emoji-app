@@ -23,15 +23,15 @@ class FakeSocket {
   receive(message: ServerMessage) {
     this.onmessage?.({ data: JSON.stringify(message) });
   }
-  /** What was sent, as the server would read it. */
+  /** What was sent, as the server would read it, without the pings. */
   messages() {
-    return this.sent.map(parseClientMessage);
+    return this.sent.map(parseClientMessage).filter((message) => message?.type !== "lg.ping");
   }
 }
 
 const player = { id: "p1", name: "Ann", color: 1, avatar: null, isBot: false };
 const game = (phase: GameInfo["phase"]): GameInfo => ({ id: "g1", name: "Test", phase, players: [player], countdownMs: null });
-const live = { id: "p1", head: { row: 0, col: 0 }, facing: "up" as const, alive: true, ownedCount: 1, ackSeq: 0 };
+const live = { id: "p1", head: { row: 0, col: 0 }, facing: "up" as const, alive: true, ownedCount: 1, started: false, ackSeq: 0 };
 
 describe("OnlineSession", () => {
   let state: OnlineState | undefined;
@@ -91,7 +91,7 @@ describe("OnlineSession", () => {
   it("doesn't steer while only watching", () => {
     socket.receive({ type: "lg.welcome", tickMs: 160, game: game("playing") });
     session.steer("left");
-    expect(socket.sent).toEqual([]);
+    expect(socket.messages()).toEqual([]);
   });
 
   it("closes on a message it can't read", () => {

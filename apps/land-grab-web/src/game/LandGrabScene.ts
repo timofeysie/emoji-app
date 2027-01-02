@@ -1,5 +1,5 @@
 import Phaser from "phaser";
-import { AVATAR_SIZE, chainPositions, CHAIN_TRAIL_ALPHA, createDefaultAvatar, type AvatarGrid } from "@emoji-app/land-grab-core";
+import { AVATAR_SIZE, chainPositions, CHAIN_TRAIL_ALPHA, createDefaultAvatar, type AvatarGrid, type Vec2 } from "@emoji-app/land-grab-core";
 import { colorToHex, type BoardPlayer, type BoardView } from "./boardView";
 
 /** Board cell size, in world units (CSS px at zoom 1). */
@@ -19,13 +19,22 @@ export interface SceneTimer {
   run: () => void;
 }
 
+interface Slide {
+  from: Vec2;
+  to: Vec2;
+  startedAt: number;
+}
+
 /**
  * Draws a `BoardView`, and nothing else: it knows no rules, and doesn't know
  * whether the view came from offline practice or the server.
  */
 export class LandGrabScene extends Phaser.Scene {
   private graphics: Phaser.GameObjects.Graphics | null = null;
-  private headMarkers: Phaser.GameObjects.GameObject[] = [];
+  /** Each living player's avatar, by player id. */
+  private headMarkers = new Map<string, Phaser.GameObjects.Image>();
+  /** Boats gliding to the cell they are on now. Used only with `slideMs`. */
+  private slides = new Map<string, Slide>();
   /** Serialized avatar grids keyed by player id, so unchanged textures are reused each tick. */
   private bakedAvatarSignatures: Record<string, string> = {};
   private chainMarkers: Phaser.GameObjects.GameObject[] = [];
@@ -47,6 +56,7 @@ export class LandGrabScene extends Phaser.Scene {
     /** The player the camera follows. `null` shows the whole board instead, for someone watching. */
     private readonly followId: string | null,
     private readonly timer?: SceneTimer,
+    private readonly slideMs = 0,
   ) {
     super("land-grab");
   }
@@ -64,6 +74,32 @@ export class LandGrabScene extends Phaser.Scene {
   show(view: BoardView) {
     this.view = view;
     if (this.graphics) this.draw();
+  }
+
+  /** Every frame: move the gliding boats along. Everything else only changes in `draw`. */
+  override update() {
+    for (const [id, slide] of this.slides) {
+      const { row, col } = this.slidePosition(slide);
+      this.headMarkers.get(id)?.setPosition((col + 0.5) * CELL_SIZE, (row + 0.5) * CELL_SIZE);
+    }
+  }
+
+  /** Where to draw a boat now, starting a glide if it has moved on. The followed boat is never held back. */
+  private slideTo({ id, head }: BoardPlayer): Vec2 {
+    if (this.slideMs === 0 || id === this.followId) return head;
+    let slide = this.slides.get(id);
+    const moved = slide ? Math.abs(slide.to.row - head.row) + Math.abs(slide.to.col - head.col) : Infinity;
+    if (!slide || moved > 0) {
+      // Further than one step is a new start or missed ticks: go straight there.
+      slide = { from: slide && moved === 1 ? this.slidePosition(slide) : head, to: head, startedAt: performance.now() };
+      this.slides.set(id, slide);
+    }
+    return this.slidePosition(slide);
+  }
+
+  private slidePosition({ from, to, startedAt }: Slide): Vec2 {
+    const done = Math.min(1, (performance.now() - startedAt) / this.slideMs);
+    return { row: from.row + (to.row - from.row) * done, col: from.col + (to.col - from.col) * done };
   }
 
   /** Constrain the main camera to the board and add the lower-left overview camera. Runs once, before the first draw. */
@@ -214,8 +250,10 @@ export class LandGrabScene extends Phaser.Scene {
       });
     }
 
-    for (const marker of this.headMarkers) marker.destroy();
-    this.headMarkers = alive.map((player) => this.addAvatar(player, player.head, cell * 0.9));
+    for (const marker of this.headMarkers.values()) marker.destroy();
+    this.headMarkers = new Map(
+      alive.map((player) => [player.id, this.addAvatar(player, this.slideTo(player), cell * 0.9)]),
+    );
 
     for (const marker of this.minimapMarkers) marker.destroy();
     this.minimapMarkers = [];
