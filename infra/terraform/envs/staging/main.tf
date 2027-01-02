@@ -31,6 +31,7 @@ module "acm" {
   source = "../../modules/acm"
 
   certificate_domain_name = var.certificate_domain_name
+  additional_domain_names = [var.land_grab_domain_name]
   route53_zone_id         = data.aws_route53_zone.primary.zone_id
 }
 
@@ -60,6 +61,7 @@ module "alb" {
   enable_https_listener = true
   acm_certificate_arn   = module.acm.certificate_arn
   app_dns_name          = var.certificate_domain_name
+  additional_dns_names  = [var.land_grab_domain_name]
   route53_zone_id       = data.aws_route53_zone.primary.zone_id
 }
 
@@ -116,6 +118,8 @@ module "ecs_service" {
   cognito_user_pool_id  = var.cognito_user_pool_id
   cognito_app_client_id = var.cognito_app_client_id
   cognito_region        = var.cognito_region
+
+  land_grab_host = var.land_grab_domain_name
 
   # Tasks share the ALB's subnet pair so traffic does not cross AZ
   # boundaries that the load balancer cannot reach.

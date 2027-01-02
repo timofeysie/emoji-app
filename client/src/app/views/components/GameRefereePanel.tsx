@@ -1,12 +1,17 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  AlertTriangle,
+  BluetoothOff,
+  BluetoothSearching,
   CheckCircle2,
   CreditCard,
   HelpCircle,
   Loader2,
+  Nfc,
   Plus,
   RefreshCw,
+  Unplug,
   X,
   XCircle,
 } from 'lucide-react';
@@ -27,13 +32,24 @@ import {
   logGameState,
 } from '../../shared/game-state-log';
 import {
+  BADGE_HEALTH_NAME_CLASS,
+  badgeHealthTitle,
   connectedSlotCount,
   isLiveConnected,
   isStationLive,
   sortedStations,
   stationsFromSnapshot,
+  type BadgeHealth,
   type BadgesSnapshotResponse,
 } from '../badge-stations';
+import {
+  badgeHealthInGame,
+  faultKey,
+  type GamePause,
+  type HardwareFault,
+} from '../hardware-faults';
+import { HardwareProblemDialog } from './HardwareProblemDialog';
+import { useGameHardware } from './useGameHardware';
 import type { GameKind, LeitnerExportResult } from '../leitner';
 import { authFetch } from '../../auth/authFetch';
 
@@ -65,6 +81,8 @@ type GameDetail = {
   kind?: GameKind;
   boundPairs: BoundPair[];
   questions: Array<{ state: string; closedAt?: string | null }>;
+  /** Why the game is paused (hardware-failures.md 4.3); absent on older servers. */
+  pause?: GamePause | null;
 };
 
 /** A live station; binding it binds every badge as a player. `total` > 1 for a multi-badge roster. */
@@ -139,6 +157,35 @@ export function GameRefereePanel({
   const [lifecycleLoading, setLifecycleLoading] = useState<string | null>(null);
   const [lifecycleError, setLifecycleError] = useState<string | null>(null);
 
+  // Hardware faults of the bound badges (docs/hardware/hardware-failures.md 5.3).
+  const { hardware, setHardware, stations, reloadStations } = useGameHardware(game.id, game.state);
+  const [hardwareOpen, setHardwareOpen] = useState(false);
+  /** The dialog came from a refused Start: it offers Start / Start anyway. */
+  const [startAttempted, setStartAttempted] = useState(false);
+  const isLeitner = game.kind === 'leitner-solo';
+
+  // Open on a hardware pause (also when the page opens on one).
+  const shownPauseAt = useRef<string | null>(null);
+  useEffect(() => {
+    const pause = game.state === 'paused' ? game.pause : null;
+    if (pause?.reason !== 'hardware' || shownPauseAt.current === pause.at) return;
+    shownPauseAt.current = pause.at;
+    setStartAttempted(false);
+    setHardwareOpen(true);
+  }, [game.state, game.pause]);
+
+  // In the lobby, open when a fault appears (including right after Open for Joining).
+  const knownFaultKeys = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const keys = hardware.faults.map(faultKey);
+    const fresh = keys.some((key) => !knownFaultKeys.current.has(key));
+    knownFaultKeys.current = new Set(keys);
+    if (fresh && game.state === 'lobby') {
+      setStartAttempted(false);
+      setHardwareOpen(true);
+    }
+  }, [hardware.faults, game.state]);
+
   // Live stations from GET /api/badges (Zeros that have posted status with pairName).
   const [knownPairs, setKnownPairs] = useState<KnownPair[]>([]);
   const [badgesLoading, setBadgesLoading] = useState(true);
@@ -199,6 +246,8 @@ export function GameRefereePanel({
   // NFC card group assignment
   type CardGroupInfo = { groupId: string; name: string; cardCount: number } | null;
   const [cardGroup, setCardGroup] = useState<CardGroupInfo>(undefined as unknown as CardGroupInfo);
+  /** A slot the questions use that the group has no card for: Start is refused (docs/hashbrown). */
+  const [slotProblem, setSlotProblem] = useState<string | null>(null);
   const [cardGroupLoading, setCardGroupLoading] = useState(true);
   const [assignLoading, setAssignLoading] = useState(false);
   const [assignError, setAssignError] = useState<string | null>(null);
@@ -207,8 +256,9 @@ export function GameRefereePanel({
     try {
       const res = await authFetch(`/api/games/${game.id}/nfc-card-group`, { credentials: 'same-origin' });
       if (!res.ok) return;
-      const data = (await res.json()) as { group: CardGroupInfo };
+      const data = (await res.json()) as { group: CardGroupInfo; slotProblem?: string | null };
       setCardGroup(data.group);
+      setSlotProblem(data.slotProblem ?? null);
     } catch {
       // non-critical
     } finally {
@@ -216,7 +266,7 @@ export function GameRefereePanel({
     }
   };
 
-  useEffect(() => { void loadCardGroup(); }, [game.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { void loadCardGroup(); }, [game.id, game.questions.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const assignDemoGroup = async () => {
     setAssignLoading(true);
@@ -234,12 +284,8 @@ export function GameRefereePanel({
         setAssignError(body.error ?? body.message ?? `Server error ${res.status}`);
         return;
       }
-      const data = (await res.json()) as { group: CardGroupInfo };
-      if (data.group) {
-        setCardGroup(data.group);
-      } else {
-        await loadCardGroup();
-      }
+      // Reload rather than use the reply: the slot check comes with the group.
+      await loadCardGroup();
     } catch {
       setAssignError('Network error — could not assign card group.');
     } finally {
@@ -298,20 +344,34 @@ export function GameRefereePanel({
     }
   };
 
-  const transitionState = async (targetState: GameState) => {
+  /** Returns true when the game moved to `targetState`. */
+  const transitionState = async (
+    targetState: GameState,
+    options: { ignoreHardware?: boolean } = {},
+  ): Promise<boolean> => {
     setLifecycleLoading(targetState);
     setLifecycleError(null);
     try {
       const res = await authFetch(`/api/games/${game.id}/state`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ state: targetState }),
+        body: JSON.stringify({
+          state: targetState,
+          ...(options.ignoreHardware ? { ignoreHardware: true } : {}),
+        }),
         credentials: 'same-origin',
       });
       if (!res.ok) {
-        const body = (await res.json()) as { error?: string };
+        const body = (await res.json()) as { error?: string; hardwareFaults?: HardwareFault[] };
+        if (res.status === 409 && body.hardwareFaults?.length) {
+          // Start / Resume with a broken bound badge: the referee decides (4.5).
+          setHardware((current) => ({ ...current, faults: body.hardwareFaults ?? [] }));
+          setStartAttempted(game.state === 'lobby');
+          setHardwareOpen(true);
+          return false;
+        }
         setLifecycleError(body.error ?? `Failed to transition to ${targetState}.`);
-        return;
+        return false;
       }
       const body = (await res.json().catch(() => ({}))) as { leitnerExport?: LeitnerExportResult };
       if (body.leitnerExport) {
@@ -328,8 +388,10 @@ export function GameRefereePanel({
         logFromServerGameState(targetState, `referee → ${targetState} ${gameRef}`);
       }
       onRefresh();
+      return true;
     } catch {
       setLifecycleError('Network error — could not update game state.');
+      return false;
     } finally {
       setLifecycleLoading(null);
     }
@@ -398,6 +460,7 @@ export function GameRefereePanel({
                       <PlayerChip
                         key={bp.pairName}
                         bp={bp}
+                        health={badgeHealthInGame(bp.pairName, hardware)}
                         isBetweenRounds={isBetweenRounds}
                         gameStarted={game.state !== 'lobby'}
                         connection={badgesLoaded ? chipConnection(known, bp.pairName) : null}
@@ -537,6 +600,9 @@ export function GameRefereePanel({
         ) : (
           <p className="text-xs text-muted-foreground italic">No group assigned.</p>
         )}
+        {slotProblem && (
+          <p className="rounded-md bg-amber-50 px-2 py-1.5 text-xs text-amber-800">{slotProblem}</p>
+        )}
         <Button
           size="sm"
           variant="outline"
@@ -574,6 +640,19 @@ export function GameRefereePanel({
             aria-hidden
           />
           <span className="capitalize font-medium">{game.state}</span>
+          {hardware.faults.length > 0 && (
+            <button
+              type="button"
+              className="ml-1 inline-flex items-center gap-1 rounded-full bg-destructive/10 px-2 py-0.5 text-xs font-medium text-destructive hover:bg-destructive/20"
+              onClick={() => {
+                setStartAttempted(false);
+                setHardwareOpen(true);
+              }}
+            >
+              <AlertTriangle className="h-3 w-3" aria-hidden />
+              {hardware.faults.length} hardware problem{hardware.faults.length === 1 ? '' : 's'}
+            </button>
+          )}
         </p>
 
         {lifecycleButtons.length > 0 && (
@@ -584,7 +663,8 @@ export function GameRefereePanel({
                 size="sm"
                 variant={btn.variant ?? 'default'}
                 onClick={() => void transitionState(btn.targetState)}
-                disabled={lifecycleLoading !== null}
+                disabled={lifecycleLoading !== null || (btn.label === 'Start Game' && slotProblem !== null)}
+                title={btn.label === 'Start Game' && slotProblem ? slotProblem : undefined}
                 className="h-8 text-xs"
               >
                 {lifecycleLoading === btn.targetState && (
@@ -602,7 +682,66 @@ export function GameRefereePanel({
           </p>
         )}
       </div>
+
+      <HardwareProblemDialog
+        open={hardwareOpen}
+        onOpenChange={setHardwareOpen}
+        gameId={game.id}
+        gameState={game.state}
+        isLeitner={isLeitner}
+        pause={game.pause}
+        hardware={hardware}
+        stations={stations}
+        startAttempted={startAttempted}
+        busy={lifecycleLoading !== null}
+        error={hardwareOpen ? lifecycleError : null}
+        onStateChange={(state, options) => {
+          void transitionState(state, options).then((moved) => {
+            if (moved) setHardwareOpen(false);
+          });
+        }}
+        onChanged={() => {
+          onRefresh();
+          void reloadStations();
+          void loadKnownPairs();
+        }}
+      />
     </div>
+  );
+}
+
+/** The chip's link / NFC problem, next to an orange or red name (hardware-failures.md 5.1). */
+function HardwareChipIcon({ health }: { health: BadgeHealth }) {
+  if (health.level === 'healthy') return null;
+  const title = badgeHealthTitle(health);
+  if (health.level === 'warning') {
+    return <BluetoothSearching className="h-3 w-3 animate-pulse" aria-label={title} />;
+  }
+  if (health.reason === 'badge-lost') return <BluetoothOff className="h-3 w-3" aria-label={title} />;
+  if (health.reason === 'controller-lost') return <Unplug className="h-3 w-3" aria-label={title} />;
+  return (
+    <span className="relative inline-flex h-3 w-3" role="img" aria-label={title}>
+      <Nfc className="h-3 w-3" aria-hidden />
+      <span
+        className="absolute left-1/2 top-1/2 h-px w-3.5 -translate-x-1/2 -translate-y-1/2 -rotate-45 bg-current"
+        aria-hidden
+      />
+    </span>
+  );
+}
+
+/** The badge name, orange during the grace period and red on a fault. */
+function ChipName({ name, health }: { name: string; health: BadgeHealth }) {
+  if (health.level === 'healthy') return <>{name}</>;
+  return (
+    <span
+      className={cn('inline-flex items-center gap-1 font-semibold', BADGE_HEALTH_NAME_CLASS[health.level])}
+      title={badgeHealthTitle(health)}
+      data-badge-health={health.level}
+    >
+      <HardwareChipIcon health={health} />
+      {name}
+    </span>
   );
 }
 
@@ -612,11 +751,13 @@ export function GameRefereePanel({
  */
 function PlayerChip({
   bp,
+  health,
   isBetweenRounds,
   gameStarted,
   connection,
 }: {
   bp: BoundPair;
+  health: BadgeHealth;
   isBetweenRounds: boolean;
   gameStarted: boolean;
   connection: ChipConnection;
@@ -634,7 +775,7 @@ function PlayerChip({
             : 'Badge is in the roster but not connected to the controller'
         }
       >
-        {bp.pairName}
+        <ChipName name={bp.pairName} health={health} />
         <TextReveal revealKey={connection} className="text-[10px]">
           · {label}
         </TextReveal>
@@ -657,7 +798,7 @@ function PlayerChip({
                 : 'border-border bg-muted/50 text-muted-foreground',
       )}
     >
-      {bp.pairName}
+      <ChipName name={bp.pairName} health={health} />
       <AnimatePresence mode="wait" initial={false}>
         {isBetweenRounds ? (
           <motion.span

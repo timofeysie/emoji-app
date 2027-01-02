@@ -1,45 +1,60 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { BadgeStateService, type RealtimeEvent } from '../badge-state.service';
-import { GameDataRepository, type GameDetail } from '../persistence/game-data.repository';
+import { GameDataRepository, roundSettingsOf, type GameDetail } from '../persistence/game-data.repository';
 
 /** Shown in the student view before the first round (and after Resume). */
-export const LEITNER_START_COUNTDOWN_MS = 5_000;
-/** The student view's answer reveal (`REVEAL_MS` in GamePlayView): the next round opens when it ends. */
-export const LEITNER_REVEAL_MS = 5_000;
+export const ROUND_START_COUNTDOWN_MS = 5_000;
+/** The default answer reveal; a game's `revealSeconds` sets its own (Improvement 3, R9). */
+export const ROUND_REVEAL_MS = 5_000;
+
+/**
+ * Whether a game's rounds open by themselves: every Leitner game, and a
+ * class game with `autoAdvance` (docs/hashbrown/creating-games-with-hashbrown-improvements.md, R2).
+ */
+export function advancesByItself(game: { kind?: string | null; autoAdvance?: boolean | null }): boolean {
+  return roundSettingsOf(game).autoAdvance;
+}
+
+/** The game's answer reveal: the wait before its next round opens, or before it ends. */
+export function revealMsOf(game: { revealSeconds?: number | null }): number {
+  return roundSettingsOf(game).revealSeconds * 1000;
+}
 
 function log(gameId: string, message: string): void {
-  console.log(`[GAME] server | leitner_flow | gameId=${gameId} ${message}`);
+  console.log(`[GAME] server | round_flow | gameId=${gameId} ${message}`);
 }
 
 /** `start`: the game is starting (or resuming). `next`: the previous round's reveal is running. */
-export type LeitnerCountdownReason = 'start' | 'next';
+export type RoundCountdownReason = 'start' | 'next';
 
-export type LeitnerCountdown = { reason: LeitnerCountdownReason; opensAt: string; opensInMs: number };
+export type RoundCountdown = { reason: RoundCountdownReason; opensAt: string; opensInMs: number };
 
 /** `end`: the final round's reveal is running; the game ends after it. */
-type ScheduledReason = LeitnerCountdownReason | 'end';
+type ScheduledReason = RoundCountdownReason | 'end';
 
 type Scheduled = { timer: ReturnType<typeof setTimeout>; reason: ScheduledReason; opensAt: number };
 
 /** Ends a game the way the referee's End Game does (scores, badges, export). */
-export type LeitnerAutoEnd = (gameId: string) => Promise<void>;
+export type RoundAutoEnd = (gameId: string) => Promise<void>;
 
 /**
- * Continuous flow for solo Leitner games (docs/xAPI/leitner-method.md →
- * Continuous flow): rounds open by themselves, after a countdown when the
- * game starts or resumes, and after the answer reveal when a round
- * closes. After the final round's reveal the game ends by itself.
- * Countdowns go to the dashboard and the game's stations (the badge pulses
- * each second). Class games keep the referee opening each round.
+ * Continuous flow (docs/xAPI/leitner-method.md → Continuous flow): rounds
+ * open by themselves, after a countdown when the game starts or resumes,
+ * and after the answer reveal when a round closes. After the final round's
+ * reveal the game ends by itself. Countdowns go to the dashboard and the
+ * game's stations (the badge pulses each second). Every Leitner game runs
+ * this way, and a class game whose referee turned `autoAdvance` on
+ * (docs/hashbrown/creating-games-with-hashbrown-improvements.md → Improvement 3);
+ * other class games keep the referee opening each round.
  *
  * Timers live in memory: a server restart drops them, and the referee can
  * still open the next round by hand.
  */
 @Injectable()
-export class LeitnerFlowService implements OnModuleDestroy {
-  private readonly logger = new Logger(LeitnerFlowService.name);
+export class RoundFlowService implements OnModuleDestroy {
+  private readonly logger = new Logger(RoundFlowService.name);
   private readonly scheduled = new Map<string, Scheduled>();
-  private autoEnd: LeitnerAutoEnd | null = null;
+  private autoEnd: RoundAutoEnd | null = null;
 
   constructor(
     private readonly gameDataRepository: GameDataRepository,
@@ -47,7 +62,7 @@ export class LeitnerFlowService implements OnModuleDestroy {
   ) {}
 
   /** Set by GameFlowController, which owns the End Game transition. */
-  setAutoEnd(autoEnd: LeitnerAutoEnd): void {
+  setAutoEnd(autoEnd: RoundAutoEnd): void {
     this.autoEnd = autoEnd;
   }
 
@@ -56,8 +71,16 @@ export class LeitnerFlowService implements OnModuleDestroy {
   }
 
   /** After a game state change: count down into the first open round, or stop. */
-  onGameState(game: Pick<GameDetail, 'id' | 'kind' | 'questions'> | null, state: string): void {
-    if (!game || game.kind !== 'leitner-solo') return;
+  onGameState(
+    game: Pick<GameDetail, 'id' | 'kind' | 'autoAdvance' | 'revealSeconds' | 'questions'> | null,
+    state: string,
+  ): void {
+    if (!game) return;
+    if (!advancesByItself(game)) {
+      // Switched off while paused: nothing may still be pending.
+      this.cancel(game.id);
+      return;
+    }
     if (state !== 'active') {
       if (this.scheduled.has(game.id)) log(game.id, `countdown cancelled: game ${state}`);
       this.cancel(game.id);
@@ -67,12 +90,21 @@ export class LeitnerFlowService implements OnModuleDestroy {
       log(game.id, 'no start countdown: a round is already open');
       return;
     }
-    this.schedule(game.id, 'start', LEITNER_START_COUNTDOWN_MS);
+    const playable = game.questions.filter((question) => question.state !== 'archived');
+    if (this.autoEnd && playable.length > 0 && playable.every((question) => question.closedAt)) {
+      // Resumed after the final round (paused during its reveal): finish the reveal, then end.
+      this.schedule(game.id, 'end', revealMsOf(game));
+      return;
+    }
+    this.schedule(game.id, 'start', ROUND_START_COUNTDOWN_MS);
   }
 
   /** After a round closed (any reason): the next one opens, or the game ends, when the reveal ends. */
-  onQuestionClosed(game: Pick<GameDetail, 'id' | 'kind' | 'state'> | null, isFinalRound: boolean): void {
-    if (!game || game.kind !== 'leitner-solo') return;
+  onQuestionClosed(
+    game: Pick<GameDetail, 'id' | 'kind' | 'state' | 'autoAdvance' | 'revealSeconds'> | null,
+    isFinalRound: boolean,
+  ): void {
+    if (!game || !advancesByItself(game)) return;
     if (game.state !== 'active') {
       log(game.id, `no next round: game ${game.state}`);
       return;
@@ -82,14 +114,14 @@ export class LeitnerFlowService implements OnModuleDestroy {
         log(game.id, 'no next round: that was the final round');
         return;
       }
-      this.schedule(game.id, 'end', LEITNER_REVEAL_MS);
+      this.schedule(game.id, 'end', revealMsOf(game));
       return;
     }
-    this.schedule(game.id, 'next', LEITNER_REVEAL_MS);
+    this.schedule(game.id, 'next', revealMsOf(game));
   }
 
   /** The pending countdown, for the play view after a reload. */
-  countdown(gameId: string, now = Date.now()): LeitnerCountdown | null {
+  countdown(gameId: string, now = Date.now()): RoundCountdown | null {
     const entry = this.scheduled.get(gameId);
     if (!entry || entry.reason === 'end') return null;
     return {
@@ -146,14 +178,14 @@ export class LeitnerFlowService implements OnModuleDestroy {
   private async end(gameId: string): Promise<void> {
     try {
       const game = await this.gameDataRepository.getGameDetail(gameId);
-      if (!game || game.kind !== 'leitner-solo' || game.state !== 'active') {
+      if (!game || !advancesByItself(game) || game.state !== 'active') {
         log(gameId, `reveal ended, not ended automatically: game ${game ? game.state : 'gone'}`);
         return;
       }
       log(gameId, 'final reveal ended: ending the game');
       await this.autoEnd?.(gameId);
     } catch (error) {
-      this.logger.error(`Leitner auto-end failed for game ${gameId}`, error as Error);
+      this.logger.error(`Auto-end failed for game ${gameId}`, error as Error);
     }
   }
 
@@ -161,7 +193,7 @@ export class LeitnerFlowService implements OnModuleDestroy {
   private async openNext(gameId: string): Promise<void> {
     try {
       const game = await this.gameDataRepository.getGameDetail(gameId);
-      if (!game || game.kind !== 'leitner-solo' || game.state !== 'active') {
+      if (!game || !advancesByItself(game) || game.state !== 'active') {
         log(gameId, `countdown ended, nothing opened: game ${game ? game.state : 'gone'}`);
         return;
       }
@@ -177,14 +209,14 @@ export class LeitnerFlowService implements OnModuleDestroy {
         questionId,
         serverTime: new Date().toISOString(),
       };
-      console.log(`[GAME] server | question_open | Question open | leitner auto questionId=${questionId} game="${game.title}"`);
+      console.log(`[GAME] server | question_open | Question open | auto questionId=${questionId} game="${game.title}"`);
       this.badgeStateService.broadcastDashboard(questionEvent);
       const stationNames = await this.gameDataRepository.getStationNamesByGameId(gameId);
       if (stationNames.length > 0) {
         this.badgeStateService.sendToPairNames(stationNames, questionEvent);
       }
     } catch (error) {
-      this.logger.error(`Leitner auto-open failed for game ${gameId}`, error as Error);
+      this.logger.error(`Auto-open failed for game ${gameId}`, error as Error);
     }
   }
 }

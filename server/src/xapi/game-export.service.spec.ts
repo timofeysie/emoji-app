@@ -2,6 +2,7 @@ import { GameDataRepository, type GameExportData } from '../persistence/game-dat
 import { PlayerRepository } from '../persistence/player.repository';
 import { assessedStatement } from '../test/leitner-statements';
 import { GameExportService } from './game-export.service';
+import { builtInBookContent } from '../test/book-content';
 
 const GAME_ID = '6650f00000000000000000f0';
 const PLAYER_ID = '6650c00000000000000000c0';
@@ -39,6 +40,7 @@ function leitnerGame(overrides: Partial<GameExportData> = {}): GameExportData {
     guesses: [
       { id: 'g1', questionId: 'q1', badgeName: 'red', stationName: 's1', slotLabel: 'A', createdAt: '2026-10-23T09:01:05.000Z' },
     ],
+    attempts: [],
     ...overrides,
   };
 }
@@ -53,7 +55,11 @@ describe('GameExportService', () => {
     recordExportFailure: jest.fn(),
   };
   const players = { getGamePlayerBindings: jest.fn(), getPlayer: jest.fn(), attributeLeitnerGuesses: jest.fn() };
-  const service = new GameExportService(games as unknown as GameDataRepository, players as unknown as PlayerRepository);
+  const service = new GameExportService(
+    games as unknown as GameDataRepository,
+    players as unknown as PlayerRepository,
+    builtInBookContent(),
+  );
 
   /** GET → the student's earlier statements; POST → `postStatus`. */
   function lrs(prior: unknown[], postStatus = 200): jest.Mock {

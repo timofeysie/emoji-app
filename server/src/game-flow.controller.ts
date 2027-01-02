@@ -1,12 +1,23 @@
 import { Body, Controller, Get, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { z, ZodError } from 'zod';
-import { GameDataRepository } from './persistence/game-data.repository';
+import {
+  cardSlotProblem,
+  GameDataRepository,
+  AlreadyAnsweredError,
+  GameNotActiveError,
+  QuestionNotOpenError,
+  RoundAlreadyWonError,
+  type HardwareFault,
+} from './persistence/game-data.repository';
+import type { PauseReason } from './persistence/domain-types';
+import { REVEAL_SECONDS } from './persistence/domain-types';
 import { learningTagSchema } from './learning/learning-object';
 import { BadgeStateService } from './badge-state.service';
 import { NfcCardService, shortCardLabel } from './nfc-card.service';
 import { QuestionCloser } from './question-closer';
-import { LeitnerFlowService } from './learning/leitner-flow.service';
+import { advancesByItself, RoundFlowService } from './games/round-flow.service';
+import { HardwareWatchService } from './games/hardware-watch.service';
 import { broadcastBindingsChanged, reportRosterChange } from './station-roster-sync';
 import { GameExportService, type GameExportOutcome } from './xapi/game-export.service';
 import { RefereeGuard, refereeUserIdOf, type RefereeRequest } from './referee.guard';
@@ -28,9 +39,32 @@ const gameLifecycleStateSchema = z.enum([
 ]);
 
 /** `createdByUserId` comes from the token (RefereeGuard); a body value is ignored. */
+const autoAdvanceSchema = z.boolean();
+const revealSecondsSchema = z.number().int().min(REVEAL_SECONDS.min).max(REVEAL_SECONDS.max);
+
 const createGameSchema = z.object({
   title: z.string().min(1),
+  /** Off unless asked (docs/hashbrown/creating-games-with-hashbrown-improvements.md, R5). */
+  autoAdvance: autoAdvanceSchema.optional(),
+  revealSeconds: revealSecondsSchema.optional(),
+  /** On unless asked (docs/real-time-game/only-one-correct-answer-option.md, D1). */
+  onlyOneCorrect: z.boolean().optional(),
+  /** Off unless asked (D2). */
+  keepTrying: z.boolean().optional(),
 });
+
+/** Improvement 3, R6 and only-one-correct-answer-option.md: any of them. */
+const roundSettingsSchema = z
+  .object({
+    autoAdvance: autoAdvanceSchema.optional(),
+    revealSeconds: revealSecondsSchema.optional(),
+    onlyOneCorrect: z.boolean().optional(),
+    keepTrying: z.boolean().optional(),
+  })
+  .strict()
+  .refine((body) => Object.values(body).some((value) => value !== undefined), {
+    message: 'Send at least one setting: autoAdvance, revealSeconds, onlyOneCorrect or keepTrying',
+  });
 
 const addParticipantSchema = z
   .object({
@@ -92,6 +126,8 @@ const setQuestionStateSchema = z.object({
 
 const setGameStateSchema = z.object({
   state: gameLifecycleStateSchema,
+  /** Start / Resume with bound badges' hardware faults still open (hardware-failures.md 4.5). */
+  ignoreHardware: z.boolean().optional(),
 });
 
 const submitGuessSchema = z.object({
@@ -112,11 +148,12 @@ function getValidationErrors(error: ZodError): Array<{ path: string; message: st
   }));
 }
 
-/** Maps a new game state to the event name sent to bound controllers. */
+/** Maps a new game state to the event name sent to bound controllers (Resume sends `game.resumed`). */
 const controllerEventForState: Partial<Record<string, string>> = {
   ready: 'game.ready',
   lobby: 'game.opened',
   active: 'game.started',
+  paused: 'game.paused',
   completed: 'game.ended',
   cancelled: 'game.ended',
 };
@@ -130,13 +167,39 @@ export class GameFlowController {
     private readonly badgeStateService: BadgeStateService,
     private readonly nfcCardService: NfcCardService,
     private readonly gameExportService: GameExportService,
-    private readonly leitnerFlow?: LeitnerFlowService,
+    private readonly roundFlow?: RoundFlowService,
+    private readonly hardwareWatch?: HardwareWatchService,
   ) {
-    this.questionCloser = new QuestionCloser(gameDataRepository, badgeStateService, leitnerFlow);
-    // A Leitner game ends by itself after its final round, like End Game.
-    leitnerFlow?.setAutoEnd(async (gameId) => {
+    this.questionCloser = new QuestionCloser(gameDataRepository, badgeStateService, roundFlow);
+    // A game whose rounds open by themselves ends after its final round, like End Game.
+    roundFlow?.setAutoEnd(async (gameId) => {
       await this.applyGameState(gameId, 'completed');
     });
+    // A bound badge's hardware fault pauses an active game (docs/hardware/hardware-failures.md 4.3).
+    hardwareWatch?.setAutoPause(async (gameId, faults) => {
+      await this.applyGameState(gameId, 'paused', { reason: 'hardware', faults });
+    });
+  }
+
+  /** Live hardware faults and grace-period warnings of the game's bound badges. */
+  @Get('games/:gameId/hardware')
+  async getGameHardware(
+    @Param('gameId') gameId: string,
+    @Res() res: Response,
+  ): Promise<void> {
+    const gameIdResult = objectIdSchema.safeParse(gameId);
+    if (!gameIdResult.success) {
+      res.status(400).json({ error: 'Invalid gameId', details: getValidationErrors(gameIdResult.error) });
+      return;
+    }
+    try {
+      const hardware = this.hardwareWatch
+        ? await this.hardwareWatch.getGameHardware(gameId)
+        : { faults: [], warnings: [] };
+      res.status(200).json({ gameId, ...hardware });
+    } catch (error) {
+      res.status(500).json({ error: 'Failed to read hardware status', message: String(error) });
+    }
   }
 
   @Get('games')
@@ -235,6 +298,7 @@ export class GameFlowController {
         title: game.title,
         state: game.state,
         kind: game.kind,
+        pause: game.pause,
         // Badges that never joined aren't waited for, so they aren't shown.
         boundPairs: game.boundPairs.filter((pair) => pair.joined).map((pair) => ({
           pairName: pair.pairName,
@@ -246,7 +310,7 @@ export class GameFlowController {
         ).length,
         nextRoundSequence: openQuestion ? null : (nextQuestion?.sequence ?? null),
         // Leitner games: the next round opens by itself (start countdown or after the reveal).
-        countdown: openQuestion ? null : (this.leitnerFlow?.countdown(gameId) ?? null),
+        countdown: openQuestion ? null : (this.roundFlow?.countdown(gameId) ?? null),
         currentQuestion: openQuestion
           ? {
               id: openQuestion.id,
@@ -307,8 +371,11 @@ export class GameFlowController {
       return;
     }
     try {
-      const group = await this.gameDataRepository.getActiveNfcCardGroupForGame(gameId);
-      res.status(200).json({ group });
+      const [group, slotCheck] = await Promise.all([
+        this.gameDataRepository.getActiveNfcCardGroupForGame(gameId),
+        this.gameDataRepository.getCardSlotCheck(gameId),
+      ]);
+      res.status(200).json({ group, slotCheck, slotProblem: cardSlotProblem(slotCheck) });
     } catch (error) {
       res.status(500).json({ error: 'Failed to fetch NFC card group', message: String(error) });
     }
@@ -413,6 +480,59 @@ export class GameFlowController {
     }
   }
 
+  /**
+   * A game's round settings (docs/hashbrown/creating-games-with-hashbrown-improvements.md,
+   * R6): whether rounds open by themselves, and the answer reveal. Not while
+   * the game is active: they take effect at the next Start Game or Resume.
+   */
+  @Post('games/:gameId/settings')
+  @UseGuards(RefereeGuard)
+  async setRoundSettings(@Param('gameId') gameId: string, @Body() body: unknown, @Res() res: Response): Promise<void> {
+    const gameIdResult = objectIdSchema.safeParse(gameId);
+    const payloadResult = roundSettingsSchema.safeParse(body);
+    if (!gameIdResult.success || !payloadResult.success) {
+      const details = [
+        ...(!gameIdResult.success ? getValidationErrors(gameIdResult.error) : []),
+        ...(!payloadResult.success ? getValidationErrors(payloadResult.error) : []),
+      ];
+      res.status(400).json({ error: 'Validation failed', details });
+      return;
+    }
+    try {
+      const game = await this.gameDataRepository.getGameDetail(gameId);
+      if (!game) {
+        res.status(404).json({ error: 'Game not found' });
+        return;
+      }
+      if (game.state === 'active') {
+        res.status(409).json({ error: 'Pause the game to change how its rounds open.' });
+        return;
+      }
+      if (game.kind === 'leitner-solo' && payloadResult.data.autoAdvance !== undefined) {
+        res.status(400).json({ error: 'Leitner games always open their rounds by themselves.' });
+        return;
+      }
+      if (
+        game.kind === 'leitner-solo' &&
+        (payloadResult.data.onlyOneCorrect !== undefined || payloadResult.data.keepTrying !== undefined)
+      ) {
+        res.status(400).json({ error: 'A Leitner game has one player: it has no "only one correct" or "keep trying".' });
+        return;
+      }
+      await this.gameDataRepository.updateRoundSettings(gameId, payloadResult.data);
+      const updated = await this.gameDataRepository.getGameDetail(gameId);
+      res.status(200).json({
+        ok: true,
+        autoAdvance: updated?.autoAdvance,
+        revealSeconds: updated?.revealSeconds,
+        onlyOneCorrect: updated?.onlyOneCorrect,
+        keepTrying: updated?.keepTrying,
+      });
+    } catch (error) {
+      res.status(500).json({ error: 'Failed to update the game settings', message: String(error) });
+    }
+  }
+
   @Post('games/:gameId/state')
   @UseGuards(RefereeGuard)
   async setGameState(
@@ -432,7 +552,30 @@ export class GameFlowController {
     }
 
     try {
-      const { state } = payloadResult.data;
+      const { state, ignoreHardware } = payloadResult.data;
+      if (state === 'active') {
+        // A round no card can answer would never close (docs/hashbrown → Options per question).
+        const slotProblem = cardSlotProblem(await this.gameDataRepository.getCardSlotCheck(gameId));
+        if (slotProblem) {
+          res.status(409).json({ error: slotProblem });
+          return;
+        }
+        // Start / Resume with a broken bound badge: the referee decides (hardware-failures.md 4.5).
+        const hardwareFaults = this.hardwareWatch
+          ? (await this.hardwareWatch.getGameHardware(gameId, { playing: true })).faults
+          : [];
+        if (hardwareFaults.length > 0) {
+          if (!ignoreHardware) {
+            res.status(409).json({
+              error: `${hardwareFaults.length === 1 ? 'A badge has' : `${hardwareFaults.length} badges have`} a hardware problem.`,
+              hardwareFaults,
+            });
+            return;
+          }
+          // These no longer pause it; a new fault still does.
+          this.hardwareWatch?.acknowledge(gameId, hardwareFaults);
+        }
+      }
       const { openedQuestionId, leitnerExport } = await this.applyGameState(gameId, state);
       res.status(200).json({
         ok: true,
@@ -454,10 +597,16 @@ export class GameFlowController {
   private async applyGameState(
     gameId: string,
     state: z.infer<typeof gameLifecycleStateSchema>,
+    pause?: { reason: PauseReason; faults: HardwareFault[] },
   ): Promise<{ openedQuestionId: string | null; leitnerExport: Record<string, unknown> | undefined }> {
     // Read before the transition: Play Again / Restart deletes the bindings.
     const stationNames = await this.gameDataRepository.getStationNamesByGameId(gameId);
-    await this.gameDataRepository.setGameState({ gameId, state });
+    const { previousState } = await this.gameDataRepository.setGameState({
+      gameId,
+      state,
+      ...(state === 'paused' && pause ? { pause } : {}),
+    });
+    const resumed = state === 'active' && previousState === 'paused';
 
     if (state === 'lobby') {
       // Backstop for missed roster posts: bound stations match their live roster.
@@ -486,6 +635,7 @@ export class GameFlowController {
       gameId,
       ...(gameTitle ? { gameTitle } : {}),
       state,
+      ...(state === 'paused' ? { pause: gameDetail?.pause ?? null } : {}),
       serverTime,
     });
 
@@ -517,11 +667,13 @@ export class GameFlowController {
         });
       }
     } else {
-      const controllerEvent = controllerEventForState[state];
+      // game.started would reset the round on the Zero; a resumed game carries on where it was.
+      const controllerEvent = resumed ? 'game.resumed' : controllerEventForState[state];
       if (controllerEvent && stationNames.length > 0) {
         this.badgeStateService.sendToPairNames(stationNames, {
           type: controllerEvent,
           gameId,
+          ...(state === 'paused' ? { reason: pause?.reason ?? 'referee' } : {}),
           serverTime,
         });
       }
@@ -529,9 +681,10 @@ export class GameFlowController {
 
     // Start Game → arm NFC: open the next closed question and notify controllers.
     // Without this, devices stay on green "active" and never poll for cards.
-    // Leitner games count down into their first round instead (continuous flow).
+    // Games whose rounds open by themselves count down into their first round instead (continuous flow).
+    // Resume opens nothing: an open round carries on, and between rounds the referee opens the next.
     let openedQuestionId: string | null = null;
-    if (state === 'active' && !(gameDetail?.kind === 'leitner-solo' && this.leitnerFlow)) {
+    if (state === 'active' && !resumed && !(gameDetail && advancesByItself(gameDetail) && this.roundFlow)) {
       openedQuestionId = await this.gameDataRepository.openNextQuestionForGame(gameId);
       if (openedQuestionId) {
         const questionEvent = {
@@ -553,7 +706,10 @@ export class GameFlowController {
       }
     }
 
-    this.leitnerFlow?.onGameState(gameDetail, state);
+    this.roundFlow?.onGameState(gameDetail, state);
+    // Lobby: show faults the bound badges already have; paused: store them. Not awaited:
+    // an auto-pause runs inside a watch pass, which would wait on itself.
+    void this.hardwareWatch?.refresh();
 
     // Leitner games export themselves on completion and are deleted when
     // the LRS has everything (docs/xAPI/leitner-method.md → lifecycle).
@@ -653,8 +809,11 @@ export class GameFlowController {
     try {
       const groupId = await this.gameDataRepository.ensureNfcCardGroup(demoGroup);
       await this.gameDataRepository.assignNfcCardGroupToGame({ gameId, groupId });
-      const group = await this.gameDataRepository.getActiveNfcCardGroupForGame(gameId);
-      res.status(200).json({ group });
+      const [group, slotCheck] = await Promise.all([
+        this.gameDataRepository.getActiveNfcCardGroupForGame(gameId),
+        this.gameDataRepository.getCardSlotCheck(gameId),
+      ]);
+      res.status(200).json({ group, slotCheck, slotProblem: cardSlotProblem(slotCheck) });
     } catch (error) {
       res.status(500).json({
         error: 'Failed to assign demo NFC card group',
@@ -744,6 +903,12 @@ export class GameFlowController {
         return;
       }
 
+      // Opening a round would arm the badges of a paused game.
+      if ((await this.gameDataRepository.getGameDetail(gameId))?.state === 'paused') {
+        res.status(409).json({ error: 'The game is paused; resume it before opening a round.' });
+        return;
+      }
+
       // One round at a time: two open rounds leave guesses ambiguous and stall
       // the Leitner auto-advance, which only opens a round when none is open.
       const openQuestionId = await this.gameDataRepository.getOpenQuestionId(gameId);
@@ -752,7 +917,7 @@ export class GameFlowController {
         return;
       }
       // The referee opened a round by hand: drop any pending Leitner countdown.
-      this.leitnerFlow?.cancel(gameId);
+      this.roundFlow?.cancel(gameId);
 
       await this.gameDataRepository.setQuestionState({
         gameId,
@@ -793,7 +958,11 @@ export class GameFlowController {
   async submitGuess(@Body() body: unknown, @Res() res: Response): Promise<void> {
     const result = submitGuessSchema.safeParse(body);
     if (!result.success) {
-      res.status(400).json({ error: 'Validation failed', details: getValidationErrors(result.error) });
+      const details = getValidationErrors(result.error);
+      console.log(
+        `[GAME] server | guess_rejected | HTTP 400 validation ${details.map((d) => `${d.path}: ${d.message}`).join('; ')}`,
+      );
+      res.status(400).json({ error: 'Validation failed', details });
       return;
     }
 
@@ -821,10 +990,29 @@ export class GameFlowController {
         slotLabel: outcome.slotLabel ?? undefined,
         cardLabel,
         isCorrect: outcome.isCorrect,
+        ...(outcome.canRetry ? { canRetry: true } : {}),
         serverTime: new Date().toISOString(),
       });
     } catch (error) {
-      res.status(400).json({ error: 'Failed to submit guess', message: String(error) });
+      // A late scan for a won or closed round is normal play, not a fault
+      // (docs/real-time-game/only-one-correct-answer-option.md, D4).
+      const code =
+        error instanceof RoundAlreadyWonError ? 'round_won' : error instanceof QuestionNotOpenError ? 'round_closed' : undefined;
+      const status =
+        error instanceof GameNotActiveError || error instanceof AlreadyAnsweredError || code !== undefined ? 409 : 400;
+      const { gameId, questionId, pairName, badgeName, cardUid, slotLabel } = result.data;
+      console.log(
+        `[GAME] server | guess_rejected | HTTP ${status} gameId=${gameId} questionId=${questionId} ` +
+          `station=${pairName ?? '-'} badge=${badgeName ?? '-'} card=${cardUid ?? '-'} slot=${slotLabel ?? '-'} ` +
+          (code ? `code=${code} ` : '') +
+          `reason=${error instanceof Error ? error.message : String(error)}`,
+      );
+      res.status(status).json({
+        error: 'Failed to submit guess',
+        ...(code ? { code } : {}),
+        ...(error instanceof RoundAlreadyWonError && error.wonBy ? { wonBy: error.wonBy } : {}),
+        message: String(error),
+      });
       return;
     }
 
@@ -835,8 +1023,9 @@ export class GameFlowController {
     const { gameId, questionId } = result.data;
     const guessBadge = result.data.badgeName ?? result.data.pairName;
     try {
-      // Answering proves the badge is playing, even if its join never arrived.
-      if (outcome.guessId && guessBadge && (await this.gameDataRepository.markJoinedByGuess(gameId, guessBadge))) {
+      // Answering (or trying) proves the badge is playing, even if its join never arrived.
+      const scanned = Boolean(outcome.guessId || outcome.attemptId);
+      if (scanned && guessBadge && (await this.gameDataRepository.markJoinedByGuess(gameId, guessBadge))) {
         console.log(`[GAME] server | joined_by_guess | badge=${guessBadge} gameId=${gameId} (no join was recorded)`);
         this.badgeStateService.broadcastDashboard({
           type: 'controller.joined',
@@ -846,13 +1035,17 @@ export class GameFlowController {
           serverTime: new Date().toISOString(),
         });
       }
-      // Last joined player to answer → close so badges leave NFC-armed state.
-      if (
+      if (outcome.wonRound) {
+        // Only one correct: the first correct scan ends the round (D5).
+        await this.questionCloser.closeAndNotify(gameId, questionId, 'first_correct');
+      } else if (
+        // Last joined player to answer → close so badges leave NFC-armed state.
+        // A keep-trying try is no answer (`guessId` empty), so it never closes.
         outcome.guessId &&
         (await this.gameDataRepository.haveAllJoinedPlayersGuessed(gameId, questionId))
       ) {
         await this.questionCloser.closeAndNotify(gameId, questionId, 'all_pairs_answered');
-      } else if (outcome.guessId) {
+      } else if (scanned) {
         const status = await this.gameDataRepository.answerStatus(gameId, questionId);
         const waitingFor = status.joined.filter((badge) => !status.answered.includes(badge));
         console.log(

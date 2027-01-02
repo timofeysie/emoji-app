@@ -10,7 +10,6 @@ export const BASE_RADIUS = 1;
 export const RESPAWN_DELAY_TICKS = 12;
 /** @deprecated per-bot now: see `BotProfile.homesickTrailLength`. Kept as the default. */
 export const BOT_HOMESICK_TRAIL_LENGTH = DEFAULT_BOT_PROFILE.homesickTrailLength;
-export const TICK_MS = 160;
 
 /** Match-level knobs that aren't tied to a single player. */
 export interface GameRules {

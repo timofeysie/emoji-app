@@ -6,10 +6,18 @@ import {
   Schema,
   Types,
 } from 'mongoose';
+import { vocabularyKindValues } from '../learning/learning-object';
 import {
   assignmentReasonValues,
   badgeStatusValues,
+  bookVisibilityValues,
+  contentDraftStatusValues,
+  contentDraftTypeValues,
+  contentSourceFormatValues,
+  faultResolutionValues,
+  hardwareFaultKindValues,
   gameKindValues,
+  gameOriginKindValues,
   gameNfcCardGroupAssignmentStatusValues,
   gameStateValues,
   leitnerPickReasonValues,
@@ -18,10 +26,12 @@ import {
   nfcCardStatusValues,
   participantRoleValues,
   participantStatusValues,
+  pauseReasonValues,
   playModeValues,
   playerBindingReasonValues,
   questionModeValues,
   questionStateValues,
+  REVEAL_SECONDS,
   slotLabelValues,
 } from './domain-types';
 
@@ -92,6 +102,47 @@ const leitnerPlanSchema = new Schema(
   { _id: false },
 );
 
+/**
+ * Where a game came from when it wasn't made by hand: an accepted content
+ * draft (docs/hashbrown/creating-games-with-hashbrown.md → Server).
+ */
+const gameOriginSchema = new Schema(
+  {
+    kind: { type: String, required: true, enum: gameOriginKindValues },
+    contentSourceId: { type: objectId, ref: 'ContentSource', default: null },
+    draftId: { type: objectId, ref: 'ContentDraft', required: true },
+    /** Duplicate or remix of another game. Credited by title only (G12). */
+    remixedFromGameId: { type: objectId, ref: 'Game', default: null },
+  },
+  { _id: false },
+);
+
+/** One hardware fault kept on a paused game, so the referee still sees it after the badge recovers. */
+const pauseFaultSchema = new Schema(
+  {
+    kind: { type: String, required: true, enum: hardwareFaultKindValues },
+    stationName: { type: String, required: true },
+    badgeName: { type: String, required: true },
+    detail: { type: String },
+    detectedAt: { type: Date, required: true },
+    recoveredAt: { type: Date, default: null },
+    resolvedBy: { type: String, enum: faultResolutionValues },
+    /** With `resolvedBy: 'swap'`: the spare badge the player moved to. */
+    swappedTo: { type: String },
+  },
+  { _id: false },
+);
+
+/** Why a game is paused (hardware-failures.md 4.3). Cleared when it leaves `paused`. */
+const gamePauseSchema = new Schema(
+  {
+    reason: { type: String, required: true, enum: pauseReasonValues },
+    at: { type: Date, required: true },
+    faults: { type: [pauseFaultSchema], default: [] },
+  },
+  { _id: false },
+);
+
 const gameSchema = new Schema(
   {
     title: { type: String, required: true, trim: true },
@@ -99,12 +150,28 @@ const gameSchema = new Schema(
     /** Missing on games made before this field: read as `class`. */
     kind: { type: String, enum: gameKindValues, default: 'class', immutable: true },
     leitner: { type: leitnerPlanSchema, default: undefined, immutable: true },
+    /** Rounds open by themselves (Improvement 3, R1). Missing: off. Leitner games always do. */
+    autoAdvance: { type: Boolean },
+    /** The answer reveal before the next round opens by itself (R9). Missing: `REVEAL_SECONDS.default`. */
+    revealSeconds: { type: Number, min: REVEAL_SECONDS.min, max: REVEAL_SECONDS.max },
+    /**
+     * The first correct scan wins the round and ends it
+     * (docs/real-time-game/only-one-correct-answer-option.md, D1). New games
+     * get `true`; missing (games made before it) reads as off.
+     */
+    onlyOneCorrect: { type: Boolean },
+    /** A wrong scan doesn't use up the badge's answer (D2). Missing: off. */
+    keepTrying: { type: Boolean },
+    /** Missing: made by hand. */
+    origin: { type: gameOriginSchema, default: undefined, immutable: true },
     createdByUserId: { type: objectId, ref: 'User', required: true, immutable: true },
     startedAt: { type: Date },
     endedAt: { type: Date },
     /** Last failed xAPI export (Leitner games: kept as pending export until it succeeds). */
     exportError: { type: String },
     exportAttemptedAt: { type: Date },
+    /** Set while `paused`; missing on games paused before hardware alerts (read as a referee pause). */
+    pause: { type: gamePauseSchema, default: null },
   },
   { timestamps: true, collection: 'games' },
 );
@@ -232,6 +299,15 @@ const questionLearningSchema = new Schema(
   { _id: false },
 );
 
+const questionWonBySchema = new Schema(
+  {
+    pairName: { type: String, required: true },
+    guessId: { type: objectId, ref: 'Guess', required: true },
+    at: { type: Date, required: true },
+  },
+  { _id: false },
+);
+
 const questionSchema = new Schema(
   {
     gameId: { type: objectId, ref: 'Game', required: true, immutable: true },
@@ -242,6 +318,8 @@ const questionSchema = new Schema(
     openedAt: { type: Date },
     closedAt: { type: Date },
     learning: { type: questionLearningSchema, default: undefined, immutable: true },
+    /** The badge whose correct scan won this round (`onlyOneCorrect`, D3). Cleared on Play Again. */
+    wonBy: { type: questionWonBySchema, default: undefined },
     createdByUserId: { type: objectId, ref: 'User', required: true, immutable: true },
   },
   { timestamps: true, collection: 'questions' },
@@ -342,6 +420,26 @@ guessSchema.index(
 guessSchema.index({ gameId: 1, questionId: 1, createdAt: -1 });
 guessSchema.index({ questionId: 1, createdAt: -1 });
 
+/**
+ * A wrong scan in a `keepTrying` game (docs/real-time-game/only-one-correct-answer-option.md, D2).
+ * Append-only: a badge can have many per round. `Guess` stays the badge's one
+ * answer, so results, scores and charts read it unchanged.
+ */
+const guessAttemptSchema = new Schema(
+  {
+    gameId: { type: objectId, ref: 'Game', required: true, immutable: true },
+    questionId: { type: objectId, ref: 'Question', required: true, immutable: true },
+    /** Player key: the badge name (Mode 1: the pair name). */
+    pairName: { type: String, required: true, immutable: true },
+    stationName: { type: String, immutable: true },
+    badgeName: { type: String, immutable: true },
+    cardUid: { type: String, immutable: true },
+    slotLabel: { type: String, enum: slotLabelValues, immutable: true },
+  },
+  { timestamps: { createdAt: true, updatedAt: false }, collection: 'guessAttempts' },
+);
+guessAttemptSchema.index({ gameId: 1, questionId: 1, pairName: 1, createdAt: 1 });
+
 const pairBindingSchema = new Schema(
   {
     /** Player key: the badge name (Mode 1: the pair name). */
@@ -352,6 +450,11 @@ const pairBindingSchema = new Schema(
     controllerId: { type: String },
     joined: { type: Boolean, required: true, default: false },
     readyForNextQuestion: { type: Boolean, default: null },
+    /**
+     * Badges this one took over in this game by a badge swap (hardware-failures.md 4.6),
+     * oldest first: their guesses count as this badge's, so the player's score carries on.
+     */
+    replacesBadgeNames: { type: [String], default: undefined },
     updatedAt: { type: Date, default: () => new Date() },
   },
   { collection: 'pairBindings' },
@@ -359,6 +462,196 @@ const pairBindingSchema = new Schema(
 pairBindingSchema.index({ pairName: 1 }, { unique: true });
 pairBindingSchema.index({ gameId: 1 });
 pairBindingSchema.index({ gameId: 1, stationName: 1 });
+
+const languagePairSchema = new Schema(
+  {
+    /** The language being learned, e.g. `ko`. */
+    target: { type: String, required: true },
+    /** The learner's language, e.g. `en`. */
+    native: { type: String, required: true },
+  },
+  { _id: false },
+);
+
+/**
+ * Text a user pasted for the AI to draft from (G13). Never edited: a changed
+ * paste is a new source. Others can read it once a draft using it is shared
+ * or a game made from it is accepted (G12, G14).
+ */
+const contentSourceSchema = new Schema(
+  {
+    ownerUserId: { type: objectId, ref: 'User', required: true, immutable: true },
+    format: { type: String, required: true, enum: contentSourceFormatValues, immutable: true },
+    language: { type: languagePairSchema, required: true, immutable: true },
+    title: { type: String, default: '', trim: true },
+    raw: { type: String, required: true, immutable: true },
+    /** SHA-256 of `raw`, so pasting the same text again reuses the source. */
+    checksum: { type: String, required: true, immutable: true },
+  },
+  { timestamps: { createdAt: true, updatedAt: false }, collection: 'contentSources' },
+);
+contentSourceSchema.index({ ownerUserId: 1, checksum: 1 }, { unique: true });
+
+const draftProblemSchema = new Schema(
+  {
+    path: { type: String, required: true },
+    message: { type: String, required: true },
+  },
+  { _id: false },
+);
+
+/** A chapter of a book: `{ book: 'rabbit-stories-3f9a', chapter: '1' }`. */
+const chapterRefSchema = new Schema(
+  {
+    book: { type: String, required: true },
+    chapter: { type: String, required: true },
+    /** The chapter's revision when it was copied or opened for editing. */
+    revision: { type: Number, default: null },
+  },
+  { _id: false },
+);
+
+/**
+ * Something the AI (or a person) is drafting, before it becomes playable
+ * (G1). `payload` is validated by the server's draft schema for `type`, and
+ * `problems` lists what still stops it being accepted.
+ */
+const contentDraftSchema = new Schema(
+  {
+    ownerUserId: { type: objectId, ref: 'User', required: true, immutable: true },
+    type: { type: String, required: true, enum: contentDraftTypeValues, immutable: true },
+    sourceId: { type: objectId, ref: 'ContentSource', default: null },
+    title: { type: String, default: '', trim: true },
+    payload: { type: Schema.Types.Mixed, default: null },
+    settings: {
+      type: new Schema(
+        {
+          mix: { type: String, required: true },
+          questionCount: { type: Number, required: true },
+          optionsPerQuestion: { type: Number, required: true },
+          /** Copied onto the game at Create game (Improvement 3, R4). */
+          autoAdvance: { type: Boolean, default: false },
+          revealSeconds: { type: Number, default: REVEAL_SECONDS.default },
+          /** Copied onto the game at Create game (only-one-correct-answer-option.md, D1–D2). */
+          onlyOneCorrect: { type: Boolean, default: true },
+          keepTrying: { type: Boolean, default: false },
+        },
+        { _id: false },
+      ),
+      required: true,
+    },
+    problems: { type: [draftProblemSchema], default: [] },
+    status: { type: String, required: true, enum: contentDraftStatusValues, default: 'draft' },
+    /** Listed in every signed-in user's Shared drafts (G14). */
+    shared: { type: Boolean, required: true, default: false },
+    lastEditedByUserId: { type: objectId, ref: 'User', required: true },
+    /** Game drafts: the game made on accept. */
+    resultGameId: { type: objectId, ref: 'Game', default: null },
+    /** Duplicated from this game: recorded on the game made from it. */
+    remixedFromGameId: { type: objectId, ref: 'Game', default: null },
+    /** Chapter drafts: the chapter made (or changed) on publish. */
+    resultChapter: { type: chapterRefSchema, default: null },
+    /** Chapter drafts: a remix of this chapter (G12). Copied to the published chapter. */
+    remixedFromChapter: { type: chapterRefSchema, default: null },
+    /** Chapter drafts: changes this published chapter of the owner's, which stays frozen (G8). */
+    editsChapter: { type: chapterRefSchema, default: null },
+    /** Bumped by every write; a write against an older one is refused. */
+    revision: { type: Number, required: true, default: 1 },
+  },
+  { timestamps: true, collection: 'contentDrafts' },
+);
+contentDraftSchema.index({ ownerUserId: 1, updatedAt: -1 });
+contentDraftSchema.index({ shared: 1, updatedAt: -1 }, { partialFilterExpression: { shared: true } });
+
+/**
+ * A user's library book (docs/hashbrown/creating-games-with-hashbrown.md →
+ * Feature 2). Built-in books stay in `book-catalogue.ts`. The slug is in
+ * LRS IRIs, so it never changes once made (G9).
+ */
+const bookSchema = new Schema(
+  {
+    slug: { type: String, required: true, immutable: true },
+    title: { type: String, required: true, trim: true },
+    language: { type: languagePairSchema, required: true, immutable: true },
+    ownerUserId: { type: objectId, ref: 'User', required: true, immutable: true },
+    /** `open`: every signed-in user sees it (G12). `org` / `private` come with organisations. */
+    visibility: { type: String, required: true, enum: bookVisibilityValues, default: 'open' },
+    archivedAt: { type: Date, default: null },
+  },
+  { timestamps: true, collection: 'books' },
+);
+bookSchema.index({ slug: 1 }, { unique: true });
+
+/**
+ * A published chapter of a user book: `content` is `kogs.chapter.v1`,
+ * `senseIds[i]` is vocabulary entry i's learning object, and `patternIds[i]`
+ * the grammar-pattern entries book pattern i teaches (H4c; empty for
+ * chapters published before). Vocabulary can be
+ * appended and corrected, never reordered or removed (G8), because
+ * `sourceRef` (`ch1/vocabulary/3`) goes to the LRS.
+ */
+const chapterSchema = new Schema(
+  {
+    bookSlug: { type: String, required: true, immutable: true },
+    chapter: { type: String, required: true, immutable: true },
+    content: { type: Schema.Types.Mixed, required: true },
+    senseIds: { type: [String], required: true },
+    patternIds: { type: [[String]], default: [] },
+    sourceId: { type: objectId, ref: 'ContentSource', default: null },
+    remixedFrom: { type: chapterRefSchema, default: null },
+    publishedAt: { type: Date, required: true },
+    publishedByUserId: { type: objectId, ref: 'User', required: true },
+    revision: { type: Number, required: true, default: 1 },
+    /** Hidden from listings; still readable by link, because statements point at it. */
+    archivedAt: { type: Date, default: null },
+  },
+  { timestamps: true, collection: 'chapters' },
+);
+chapterSchema.index({ bookSlug: 1, chapter: 1 }, { unique: true });
+
+/**
+ * Senses users added (G7): a DB layer over the committed `ko-senses.json`,
+ * still language-scoped (A1). The id `language/kind/word/sense` is in LRS
+ * IRIs once used, so a row is never renamed or deleted.
+ */
+const senseSchema = new Schema(
+  {
+    language: { type: String, required: true, immutable: true },
+    /** `normaliseWord(target)`. */
+    word: { type: String, required: true, immutable: true },
+    sense: { type: String, required: true, immutable: true },
+    kind: { type: String, required: true, enum: vocabularyKindValues, immutable: true },
+    gloss: { type: String, required: true },
+    /** Book-qualified entries that teach it: `rabbit-stories-3f9a/ch1/vocabulary/3`. */
+    sources: { type: [String], default: [] },
+    createdByUserId: { type: objectId, ref: 'User', required: true, immutable: true },
+  },
+  { timestamps: { createdAt: true, updatedAt: false }, collection: 'senses' },
+);
+senseSchema.index({ language: 1, word: 1, sense: 1 }, { unique: true });
+
+/**
+ * Grammar patterns users added (docs/yalla/grammar-learning-objects.md, H4c):
+ * a DB layer over the committed `ko-patterns.json`. The id
+ * `language/grammar-pattern/form/meaning` is in LRS IRIs once used, so a row
+ * is never renamed or deleted. `spellings` grows as books link to it.
+ */
+const patternSchema = new Schema(
+  {
+    language: { type: String, required: true, immutable: true },
+    /** Romanised key of the headword: `a-eo-jida`. */
+    form: { type: String, required: true, immutable: true },
+    meaning: { type: String, required: true, immutable: true },
+    headword: { type: String, required: true, immutable: true },
+    gloss: { type: String, required: true },
+    spellings: { type: [String], default: [] },
+    /** Book-qualified book patterns that teach it: `rabbit-stories-3f9a/ch1/patterns/0`. */
+    sources: { type: [String], default: [] },
+    createdByUserId: { type: objectId, ref: 'User', required: true, immutable: true },
+  },
+  { timestamps: { createdAt: true, updatedAt: false }, collection: 'patterns' },
+);
+patternSchema.index({ language: 1, form: 1, meaning: 1 }, { unique: true });
 
 export type User = InferSchemaType<typeof userSchema>;
 export type Badge = InferSchemaType<typeof badgeSchema>;
@@ -373,7 +666,14 @@ export type NfcCardGroup = InferSchemaType<typeof nfcCardGroupSchema>;
 export type NfcCard = InferSchemaType<typeof nfcCardSchema>;
 export type GameNfcCardGroupAssignment = InferSchemaType<typeof gameNfcCardGroupAssignmentSchema>;
 export type Guess = InferSchemaType<typeof guessSchema>;
+export type GuessAttempt = InferSchemaType<typeof guessAttemptSchema>;
 export type PairBinding = InferSchemaType<typeof pairBindingSchema>;
+export type ContentSource = InferSchemaType<typeof contentSourceSchema>;
+export type ContentDraft = InferSchemaType<typeof contentDraftSchema>;
+export type Book = InferSchemaType<typeof bookSchema>;
+export type Chapter = InferSchemaType<typeof chapterSchema>;
+export type Sense = InferSchemaType<typeof senseSchema>;
+export type GrammarPatternRow = InferSchemaType<typeof patternSchema>;
 
 export type UserDocument = HydratedDocument<User>;
 export type BadgeDocument = HydratedDocument<Badge>;
@@ -404,7 +704,14 @@ export type DbModels = {
   NfcCard: Model<NfcCard>;
   GameNfcCardGroupAssignment: Model<GameNfcCardGroupAssignment>;
   Guess: Model<Guess>;
+  GuessAttempt: Model<GuessAttempt>;
   PairBinding: Model<PairBinding>;
+  ContentSource: Model<ContentSource>;
+  ContentDraft: Model<ContentDraft>;
+  Book: Model<Book>;
+  Chapter: Model<Chapter>;
+  Sense: Model<Sense>;
+  Pattern: Model<GrammarPatternRow>;
 };
 
 export function registerModels(connection: Connection): DbModels {
@@ -425,7 +732,14 @@ export function registerModels(connection: Connection): DbModels {
       gameNfcCardGroupAssignmentSchema,
     ),
     Guess: connection.model('Guess', guessSchema),
+    GuessAttempt: connection.model('GuessAttempt', guessAttemptSchema),
     PairBinding: connection.model('PairBinding', pairBindingSchema),
+    ContentSource: connection.model('ContentSource', contentSourceSchema),
+    ContentDraft: connection.model('ContentDraft', contentDraftSchema),
+    Book: connection.model('Book', bookSchema),
+    Chapter: connection.model('Chapter', chapterSchema),
+    Sense: connection.model('Sense', senseSchema),
+    Pattern: connection.model('Pattern', patternSchema),
   };
 }
 

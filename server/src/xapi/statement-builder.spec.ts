@@ -1,4 +1,5 @@
 import {
+  answeredAttemptStatementId,
   answeredStatementId,
   assessedStatementId,
   buildActor,
@@ -571,5 +572,98 @@ describe('Leitner learning tags (leitner-method.md → Statement changes; learni
   it('is ignored by the fold when it comes from a class game (v1)', () => {
     const stored = JSON.parse(JSON.stringify(buildGame({ ...question, learning }, 'class'))) as unknown[];
     expect(observationsFromStatements(stored, 'ko')).toEqual([]);
+  });
+});
+
+/** Wrong tries in a keep-trying round (docs/real-time-game/only-one-correct-answer-option.md, D8). */
+describe('buildGameStatements — wrong tries', () => {
+  const ATTEMPT_1 = '6650d00000000000000000d1';
+  const ATTEMPT_2 = '6650d00000000000000000d2';
+  const learning = {
+    learningObjectId: 'ko/expression/보여 주다/to-show',
+    book: 'korean-language-book',
+    sourceRef: 'ch27/vocabulary/5',
+    aspect: 'writing',
+    target: '보여 주다',
+    native: 'to show',
+  };
+  const question = {
+    id: QUESTION_ID,
+    text: 'to show',
+    openedAt: iso('2026-10-05T09:14:00.000Z'),
+    answerOptions: [
+      { slotLabel: 'A', text: '보여 주다', isCorrect: true },
+      { slotLabel: 'B', text: '보여 추다', isCorrect: false },
+      { slotLabel: 'C', text: '보아 주다', isCorrect: false },
+    ],
+    learning,
+  };
+  const scan = (id: string, slotLabel: string, at: string) => ({
+    id,
+    questionId: QUESTION_ID,
+    badgeName: 'badge-red',
+    stationName: 'station-1',
+    slotLabel,
+    createdAt: iso(at),
+  });
+  const guess = scan(GUESS_ID, 'A', '2026-10-05T09:14:09.000Z');
+  const tries = [scan(ATTEMPT_2, 'C', '2026-10-05T09:14:06.000Z'), scan(ATTEMPT_1, 'B', '2026-10-05T09:14:03.000Z')];
+  const build = (attempts = tries, guesses = [guess]) =>
+    buildGameStatements({
+      game: {
+        id: GAME_ID,
+        title: 'Story quiz',
+        kind: 'class',
+        startedAt: iso('2026-10-05T09:00:00.000Z'),
+        endedAt: iso('2026-10-05T09:20:00.000Z'),
+      },
+      questions: [question],
+      guesses,
+      attempts,
+      scores: [{ badgeName: 'badge-red', correct: 1, total: 1 }],
+      playerBindings: [
+        { badgeName: 'badge-red', playerId: PLAYER_ID, assignedAt: iso('2026-10-05T08:55:00.000Z'), unassignedAt: null },
+      ],
+      players: [{ id: PLAYER_ID, externalId: EXTERNAL_ID }],
+    });
+  const answered = (statements: ReturnType<typeof build>) =>
+    statements.filter((s) => s.verb.id === 'http://adlnet.gov/expapi/verbs/answered') as Array<
+      Extract<ReturnType<typeof build>[number], { result: { response: string } }>
+    >;
+
+  it('sends one unsuccessful answered statement per try, in order, numbered, before the answer', () => {
+    const rows = answered(build());
+    expect(rows.map((s) => [s.id, s.result.response, s.result.success, s.context.extensions[`${XAPI_BASE_IRI}/ext/attempt`]])).toEqual([
+      [answeredAttemptStatementId(GAME_ID, ATTEMPT_1), 'B', false, 1],
+      [answeredAttemptStatementId(GAME_ID, ATTEMPT_2), 'C', false, 2],
+      [answeredStatementId(GAME_ID, GUESS_ID), 'A', true, 3],
+    ]);
+  });
+
+  it('gives a try an id that can never clash with a guess id', () => {
+    expect(answeredAttemptStatementId(GAME_ID, GUESS_ID)).not.toBe(answeredStatementId(GAME_ID, GUESS_ID));
+  });
+
+  it('assesses the round once, from the first scan: tries then a right answer is one failure', () => {
+    const assessed = build().filter((s) => s.verb.id === `${XAPI_BASE_IRI}/verbs/assessed`);
+    expect(assessed).toHaveLength(1);
+    expect(assessed[0]).toMatchObject({
+      result: { success: false },
+      context: { statement: { objectType: 'StatementRef', id: answeredAttemptStatementId(GAME_ID, ATTEMPT_1) } },
+    });
+  });
+
+  it('leaves rounds without tries as they were: no attempt number', () => {
+    const [only] = answered(build([]));
+    expect(only.id).toBe(answeredStatementId(GAME_ID, GUESS_ID));
+    expect(only.context.extensions).not.toHaveProperty(`${XAPI_BASE_IRI}/ext/attempt`);
+  });
+
+  it('sends the tries of a badge that never found the answer', () => {
+    expect(answered(build(tries, [])).map((s) => s.result.success)).toEqual([false, false]);
+  });
+
+  it('is idempotent with tries', () => {
+    expect(JSON.stringify(build())).toBe(JSON.stringify(build()));
   });
 });

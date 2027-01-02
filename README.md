@@ -129,7 +129,7 @@ so `npm run dev` can stay running. The plan and coverage are in
 Run the browser version directly while changing game UI or simulation code.  The Expo app also uses generated, embedded HTML rather than the Vite development server. Rebuild that HTML after changing the web game, then start Expo:
 
 ```bash
-npm run dev:land-grab-web
+npm run dev:land-grab-web     # "Play online" needs npm run dev:server too
 npm run sync:land-grab-mobile
 npm run dev:land-grab-mobile
 ```
@@ -151,9 +151,10 @@ npm run build:land-grab-web
 npm run export:land-grab-mobile
 ```
 
-Local practice is bots-only and does not require the emoji API server. The
-game-server URL bridge exists for the future WebSocket mode, but multiplayer
-transport is not implemented yet.
+Local practice is bots-only and does not require the emoji API server. To play
+online, a signed-in referee creates and opens a game on the emoji-app's
+**LandGrab** page (`/land-grab`) first. See
+[`docs/landgrab/multiplayer/steps.md`](docs/landgrab/multiplayer/steps.md).
 
 ### Deploy application changes to staging
 
@@ -439,7 +440,20 @@ npm run dev   # client :5200, server :3000
 ipconfig
 ```
 
-Look for the **IPv4 Address** under your active network adapter (e.g. `192.168.1.xxx`).
+On a mac:
+
+```bash
+ifconfig
+```
+
+Or to see only the ip address:
+
+```sh
+ipconfig getifaddr en0
+```
+
+On Windows ook for the **IPv4 Address** under your active network adapter (e.g. `192.168.1.xxx`).
+On a mac look for the "en0:" section which starts "inet 192.168.68.54 netmask ..."
 
 ### 4. Allow inbound connections through Windows Firewall
 

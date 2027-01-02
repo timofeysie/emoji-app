@@ -92,3 +92,8 @@ output "ecs_log_group_name" {
   description = "CloudWatch log group the application writes to."
   value       = module.ecs_service.log_group_name
 }
+
+output "land_grab_url" {
+  description = "Public HTTPS URL of the LandGrab player page."
+  value       = "https://${var.land_grab_domain_name}"
+}

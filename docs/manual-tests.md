@@ -584,3 +584,84 @@ Copy the resulting IDs and metadata into
 - `guessId`
 - timestamp
 - operator
+
+## 10) Hardware failure alerts (badges, controllers)
+
+Checks for [`hardware/hardware-failures.md`](./hardware/hardware-failures.md).
+Run them on real devices, with a game bound to the station and at least one
+badge **joined** (a badge that never joined doesn't pause the game).
+
+### 10a) Before you start
+
+- Restart the server after pulling changes. `npm run dev` compiles the
+  server once at start-up, and `node --watch` only restarts when `dist/`
+  changes. A server started before the hardware work has no fault rules,
+  so nothing pauses. Check that `GET /api/pairs/<station>` returns a
+  `pauseReason` field (it is `null` unless the game is paused).
+- Watch three consoles: the server, the Zero and the Pico.
+
+| Where | Line to look for |
+| --- | --- |
+| Pico | `[NFC] health: ok → failed (EIO)`, `[HW] sending HW:nfc=ok every 5s to 1 paired Zero(s)`, `[HB] 12 heartbeat(s) in 60s, last 3s ago \| game=paused nfc=ok paired=1` |
+| Zero | `[HW] 'purple' nfc ok → failed(EIO)`, `[BLE] heartbeat 1/2 missed for 'purple': timeout`, `⚠ Pico 'purple' not answering (2 heartbeats missed) — treating as disconnected`, `[PAUSED] holding GAME:question_open …` |
+| Server | `[HW] server \| link dropping \| station=… badge=… ble=disconnected`, `[HW] server \| badge lost \| …`, `[HW] server \| pausing \| gameId=… faults=badge-lost:…`, `[HW] server \| link back \| …` |
+
+### 10b) Checklist
+
+- [ ] Boot a Pico with the RFID cable unplugged → the badge card shows NFC
+      missing; Open for Joining with that badge bound → **Badge problem**
+      dialog; Start is refused until **Start anyway**.
+- [ ] Start a game, unplug the RFID cable mid-round → the game pauses
+      within about 6 s, the dialog names the badge, the badge shows `?`
+      struck through in red, then pause bars.
+- [ ] Plug it back in → the NFC icon goes green within about 10 s, the
+      dialog shows **Fixed**, Resume works and the open round continues.
+- [ ] Unplug a badge's power mid-game → within about 15 s the badge name
+      turns orange, 5 s later the game pauses, the name turns red and the
+      dialog says the badge lost its connection. The Zero LCD shows
+      `PAUSED: HARDWARE`.
+- [ ] Power it back on → it reconnects, the dialog shows **Fixed**, and the
+      game stays paused until the referee resumes.
+- [ ] Walk a badge out of range and back within 5 s → orange, then back to
+      normal; the game never pauses.
+- [ ] With a fault open, **Swap badge** to a spare → the spare shows pause
+      bars, Resume works, the player's next tap on the spare scores for them.
+- [ ] **Remove player** → the round closes if everyone left has answered;
+      Resume works.
+- [ ] Same in a Leitner solo game (no Remove player).
+- [ ] Power off the Zero mid-game → `controller-lost` within about 100 s.
+- [ ] Referee **Pause** → the Zero LCD shows `PAUSED: REFEREE`, emoji and
+      `GAME:*` commands are held (`[PAUSED]` lines on the Zero), Resume
+      re-syncs every badge.
+- [ ] An old Pico (no `HW:`) plays a full game with no false pauses.
+
+## 11) Only one correct and keep trying
+
+Checks for
+[`real-time-game/only-one-correct-answer-option.md`](./real-time-game/only-one-correct-answer-option.md).
+Use two stations, or one Mode 2 station, with three joined badges (A, B, C).
+The options are on the game page under **Rounds** (pause the game to change
+them).
+
+- [ ] Defaults (Only one correct on, Keep trying off): A scans the correct
+      card. A shows the blue circle and the round closes. C (never scanned)
+      shows the orange X for about 3 s, then the ready prompt. B's scans are
+      ignored. The round card says **Won by A**, and the dashboard shows
+      **Too slow** for C.
+- [ ] Defaults: B scans wrong (red X, can't scan again), then A scans
+      correct. B stays a red X, not orange.
+- [ ] A and B scan the correct card at almost the same time: exactly one wins
+      (the Zero log of the other shows `round_won`).
+- [ ] Keep trying on: B scans wrong (red X), its `?` comes back after about
+      2 s, B scans correct and wins.
+- [ ] Only one correct off, keep trying on: the round stays open until every
+      joined badge has found the correct card.
+- [ ] Both off: several badges can be correct; the round closes when all have
+      answered.
+- [ ] A game made before this change: the old rule (Only one correct is off).
+- [ ] With **Rounds open by themselves**: the orange X gives way to the
+      countdown, and the next round opens.
+- [ ] Old Pico firmware: `GAME:too_slow` is logged as unknown and the white
+      dot stays. No error.
+- [ ] Export a keep-trying game to the LRS: each wrong try is an `answered`
+      statement with `success: false` and `ext/attempt`.

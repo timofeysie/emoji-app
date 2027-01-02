@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { HashbrownProvider } from '@hashbrownai/react';
 import { Outlet, Route, Routes } from 'react-router-dom';
 import { AuthCallback } from './auth/AuthCallback';
+import { ChatSessionProvider } from './chat/ChatSessionProvider';
 import { authFetchMiddleware } from './auth/authFetchMiddleware';
 import { RequireSignIn, useIsSignedIn } from './auth/sign-in-access';
 import { AppHeader } from './components/AppHeader';
@@ -15,11 +16,15 @@ import { ScheduledScenesView } from './views/ScheduledScenesView';
 import { BadgesView } from './views/BadgesView';
 import { GamesView } from './views/GamesView';
 import { GameDetailView } from './views/GameDetailView';
+import { GameDraftsView } from './views/GameDraftsView';
+import { GameDraftView } from './views/GameDraftView';
 import { GamePlayView } from './views/GamePlayView';
 import { Dashboard } from './components/dashboard/Dashboard';
 import { UserProfileView } from './views/UserProfileView';
 import { PlayersView } from './views/PlayersView';
 import { PlayerDetailView } from './views/PlayerDetailView';
+import { LandGrabGamesView } from './views/LandGrabGamesView';
+import { LandGrabGameView } from './views/LandGrabGameView';
 import { yallaRoutes } from './yalla/yalla-routes';
 
 const chatUrl = import.meta.env.VITE_CHAT_URL ?? '/api/chat';
@@ -57,10 +62,14 @@ function MainShell() {
                   </RequireSignIn>
                 }
               >
+                <Route path="/games/drafts" element={<GameDraftsView />} />
+                <Route path="/games/drafts/:draftId" element={<GameDraftView />} />
                 <Route path="/games/:gameId" element={<GameDetailView />} />
                 <Route path="/players" element={<PlayersView />} />
                 <Route path="/players/:playerId" element={<PlayerDetailView />} />
                 <Route path="/badges" element={<BadgesView />} />
+                <Route path="/land-grab" element={<LandGrabGamesView />} />
+                <Route path="/land-grab/:gameId" element={<LandGrabGameView />} />
               </Route>
               <Route path="/lights" element={<LightsView />} />
               <Route path="/scenes" element={<ScenesView />} />
@@ -83,7 +92,9 @@ function MainShell() {
               chatOpen ? 'flex' : 'hidden',
             )}
           >
-            <RichChatPanel />
+            <ChatSessionProvider url={chatUrl}>
+              <RichChatPanel />
+            </ChatSessionProvider>
           </div>
         )}
       </div>

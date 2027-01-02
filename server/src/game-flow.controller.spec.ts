@@ -1,10 +1,12 @@
 import type { Response } from 'express';
 import { GameFlowController } from './game-flow.controller';
-import { GameDataRepository } from './persistence/game-data.repository';
+import { GameDataRepository, GameNotActiveError, QuestionNotOpenError, RoundAlreadyWonError } from './persistence/game-data.repository';
 import { BadgeStateService } from './badge-state.service';
 import { NfcCardService } from './nfc-card.service';
 import { GameExportService } from './xapi/game-export.service';
-import type { LeitnerFlowService } from './learning/leitner-flow.service';
+import type { RoundFlowService } from './games/round-flow.service';
+import type { HardwareAutoPause, HardwareWatchService } from './games/hardware-watch.service';
+import type { HardwareFault } from './persistence/game-data.repository';
 import type { RefereeRequest } from './referee.guard';
 
 // The real guard loads `auth.ts` (ESM-only `jose`); handlers are called directly here.
@@ -38,6 +40,7 @@ describe('GameFlowController', () => {
     ensureNfcCardGroup: jest.fn(),
     assignNfcCardGroupToGame: jest.fn(),
     getActiveNfcCardGroupForGame: jest.fn(),
+    getCardSlotCheck: jest.fn(),
     openNextQuestionForGame: jest.fn(),
     submitGuess: jest.fn(),
     bindPair: jest.fn(),
@@ -56,6 +59,7 @@ describe('GameFlowController', () => {
     syncStationRoster: jest.fn(),
     getOpenQuestionId: jest.fn(),
     recordExportFailure: jest.fn(),
+    updateRoundSettings: jest.fn(),
   } as unknown as jest.Mocked<GameDataRepository>;
 
   const badgeStateService: jest.Mocked<
@@ -82,17 +86,24 @@ describe('GameFlowController', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    repository.getCardSlotCheck.mockResolvedValue({ groupSlots: null, missing: [] });
     repository.getGameDetail.mockResolvedValue({
       id: '507f1f77bcf86cd799439011',
       title: 'Demo Night',
       kind: 'class',
       leitner: null,
+      origin: null,
       exportError: null,
       exportAttemptedAt: null,
+      autoAdvance: false,
+      revealSeconds: 5,
+      onlyOneCorrect: false,
+      keepTrying: false,
       state: 'lobby',
       createdAt: new Date().toISOString(),
       startedAt: null,
       endedAt: null,
+      pause: null,
       questions: [],
       boundPairs: [],
     });
@@ -229,6 +240,16 @@ describe('GameFlowController', () => {
     expect(res.json).toHaveBeenCalledWith({ gameId: '507f1f77bcf86cd799439011' });
   });
 
+  it('creates a game whose rounds open by themselves when asked, within the reveal the badge can show', async () => {
+    repository.createGame.mockResolvedValue('507f1f77bcf86cd799439011');
+    await controller.createGame({ title: 'Quiz', autoAdvance: true, revealSeconds: 7 }, createResponseMock() as unknown as Response, referee);
+    expect(repository.createGame).toHaveBeenCalledWith({ title: 'Quiz', autoAdvance: true, revealSeconds: 7, createdByUserId: REFEREE_USER_ID });
+
+    const res = createResponseMock();
+    await controller.createGame({ title: 'Quiz', revealSeconds: 12 }, res as unknown as Response, referee);
+    expect(res.status).toHaveBeenCalledWith(400);
+  });
+
   it('lists only joined players in student play', async () => {
     const res = createResponseMock();
     repository.getGameDetail.mockResolvedValue({
@@ -236,12 +257,18 @@ describe('GameFlowController', () => {
       title: 'Demo Night',
       kind: 'class',
       leitner: null,
+      origin: null,
       exportError: null,
       exportAttemptedAt: null,
+      autoAdvance: false,
+      revealSeconds: 5,
+      onlyOneCorrect: false,
+      keepTrying: false,
       state: 'active',
       createdAt: new Date().toISOString(),
       startedAt: new Date().toISOString(),
       endedAt: null,
+      pause: null,
       boundPairs: [
         { pairName: 'power-cable', stationName: 'power-cable', joined: true, readyForNextQuestion: null },
         { pairName: 'black', stationName: 'power-cable', joined: false, readyForNextQuestion: null },
@@ -265,12 +292,18 @@ describe('GameFlowController', () => {
       title: 'Demo Night',
       kind: 'class',
       leitner: null,
+      origin: null,
       exportError: null,
       exportAttemptedAt: null,
+      autoAdvance: false,
+      revealSeconds: 5,
+      onlyOneCorrect: false,
+      keepTrying: false,
       state: 'active',
       createdAt: new Date().toISOString(),
       startedAt: new Date().toISOString(),
       endedAt: null,
+      pause: null,
       boundPairs: [],
       questions: [
         {
@@ -312,6 +345,7 @@ describe('GameFlowController', () => {
       id: '507f1f77bcf86cd799439011',
       title: 'Demo Night',
       state: 'active',
+      pause: null,
       kind: 'class',
       boundPairs: [],
       totalRounds: 2,
@@ -341,12 +375,18 @@ describe('GameFlowController', () => {
       title: 'Demo Night',
       kind: 'class',
       leitner: null,
+      origin: null,
       exportError: null,
       exportAttemptedAt: null,
+      autoAdvance: false,
+      revealSeconds: 5,
+      onlyOneCorrect: false,
+      keepTrying: false,
       state: 'active',
       createdAt: new Date().toISOString(),
       startedAt: new Date().toISOString(),
       endedAt: null,
+      pause: null,
       boundPairs: [],
       questions: [
         {
@@ -449,12 +489,18 @@ describe('GameFlowController', () => {
       title: 'Demo Night',
       kind: 'class',
       leitner: null,
+      origin: null,
       exportError: null,
       exportAttemptedAt: null,
+      autoAdvance: false,
+      revealSeconds: 5,
+      onlyOneCorrect: false,
+      keepTrying: false,
       state: 'active',
       createdAt: new Date().toISOString(),
       startedAt: new Date().toISOString(),
       endedAt: null,
+      pause: null,
       boundPairs: [],
       questions: [
         {
@@ -562,12 +608,18 @@ describe('GameFlowController', () => {
       title: 'Demo Night',
       kind: 'class',
       leitner: null,
+      origin: null,
       exportError: null,
       exportAttemptedAt: null,
+      autoAdvance: false,
+      revealSeconds: 5,
+      onlyOneCorrect: false,
+      keepTrying: false,
       state: 'active',
       createdAt: new Date().toISOString(),
       startedAt: new Date().toISOString(),
       endedAt: null,
+      pause: null,
       boundPairs: [],
       questions: [
         {
@@ -647,6 +699,42 @@ describe('GameFlowController', () => {
 
     expect(res.status).toHaveBeenCalledWith(400);
     expect(repository.submitGuess).toHaveBeenCalled();
+  });
+
+  it('maps a guess for a paused game to 409', async () => {
+    const res = createResponseMock();
+    repository.submitGuess.mockRejectedValue(new GameNotActiveError('paused'));
+
+    await controller.submitGuess(
+      {
+        gameId: '507f1f77bcf86cd799439017',
+        questionId: '507f1f77bcf86cd799439018',
+        pairName: 'white',
+        badgeName: 'white',
+        cardUid: 'CARD-UID-A-001',
+        slotLabel: 'A',
+      },
+      res as unknown as Response,
+    );
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(badgeStateService.broadcastDashboard).not.toHaveBeenCalled();
+  });
+
+  it('refuses to open a round while the game is paused', async () => {
+    const res = createResponseMock();
+    const lobbyGame = await repository.getGameDetail('507f1f77bcf86cd799439016');
+    repository.getGameDetail.mockResolvedValue({ ...lobbyGame!, state: 'paused' });
+
+    await controller.setQuestionState(
+      '507f1f77bcf86cd799439015',
+      { gameId: '507f1f77bcf86cd799439016', state: 'open' },
+      res as unknown as Response,
+    );
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(repository.setQuestionState).not.toHaveBeenCalled();
+    expect(badgeStateService.sendToPairNames).not.toHaveBeenCalled();
   });
 
   it('accepts submitGuess without guesserUserId when pairName is provided', async () => {
@@ -792,12 +880,18 @@ describe('GameFlowController', () => {
       title: 'Demo Night',
       kind: 'class',
       leitner: null,
+      origin: null,
       exportError: null,
       exportAttemptedAt: null,
+      autoAdvance: false,
+      revealSeconds: 5,
+      onlyOneCorrect: false,
+      keepTrying: false,
       state: 'active',
       createdAt: new Date().toISOString(),
       startedAt: new Date().toISOString(),
       endedAt: null,
+      pause: null,
       boundPairs: [],
       questions: [
         {
@@ -918,6 +1012,185 @@ describe('GameFlowController', () => {
     consoleError.mockRestore();
   });
 
+  describe('POST /api/games/:gameId/settings', () => {
+    const GAME = '507f1f77bcf86cd799439011';
+    const stored = (overrides: Record<string, unknown> = {}) => ({
+      id: GAME,
+      title: 'Story quiz',
+      kind: 'class',
+      state: 'ready',
+      autoAdvance: false,
+      revealSeconds: 5,
+      onlyOneCorrect: false,
+      keepTrying: false,
+      questions: [],
+      boundPairs: [],
+      ...overrides,
+    });
+
+    async function post(body: unknown): Promise<{ status: number; body: Record<string, unknown> }> {
+      const res = createResponseMock();
+      await controller.setRoundSettings(GAME, body, res as unknown as Response);
+      return { status: res.status.mock.calls[0][0], body: res.json.mock.calls[0][0] };
+    }
+
+    it('turns rounds that open by themselves on, with a reveal time, while the game is not being played', async () => {
+      repository.getGameDetail
+        .mockResolvedValueOnce(stored() as never)
+        .mockResolvedValueOnce(stored({ autoAdvance: true, revealSeconds: 8 }) as never);
+      const { status, body } = await post({ autoAdvance: true, revealSeconds: 8 });
+      expect(status).toBe(200);
+      expect(repository.updateRoundSettings).toHaveBeenCalledWith(GAME, { autoAdvance: true, revealSeconds: 8 });
+      expect(body).toEqual({ ok: true, autoAdvance: true, revealSeconds: 8, onlyOneCorrect: false, keepTrying: false });
+    });
+
+    it('changes "only one correct" and "keep trying" (only-one-correct-answer-option.md)', async () => {
+      repository.getGameDetail
+        .mockResolvedValueOnce(stored() as never)
+        .mockResolvedValueOnce(stored({ onlyOneCorrect: true, keepTrying: true }) as never);
+      const { status, body } = await post({ onlyOneCorrect: true, keepTrying: true });
+      expect(status).toBe(200);
+      expect(repository.updateRoundSettings).toHaveBeenCalledWith(GAME, { onlyOneCorrect: true, keepTrying: true });
+      expect(body).toMatchObject({ onlyOneCorrect: true, keepTrying: true });
+    });
+
+    it('refuses "only one correct" and "keep trying" while the game is active, and on a Leitner game', async () => {
+      repository.getGameDetail.mockResolvedValue(stored({ state: 'active' }) as never);
+      expect((await post({ onlyOneCorrect: false })).status).toBe(409);
+      repository.getGameDetail.mockResolvedValue(stored({ kind: 'leitner-solo' }) as never);
+      expect((await post({ onlyOneCorrect: true })).status).toBe(400);
+      expect((await post({ keepTrying: true })).status).toBe(400);
+      expect(repository.updateRoundSettings).not.toHaveBeenCalled();
+    });
+
+    it('refuses an active game, autoAdvance on a Leitner game, a reveal the badge cannot show, and an empty body', async () => {
+      repository.getGameDetail.mockResolvedValue(stored({ state: 'active' }) as never);
+      expect((await post({ autoAdvance: true })).status).toBe(409);
+
+      repository.getGameDetail.mockResolvedValue(stored({ kind: 'leitner-solo', autoAdvance: true }) as never);
+      expect((await post({ autoAdvance: false })).status).toBe(400);
+      // A Leitner game's reveal can change.
+      expect((await post({ revealSeconds: 7 })).status).toBe(200);
+
+      expect((await post({ revealSeconds: 10 })).status).toBe(400);
+      expect((await post({})).status).toBe(400);
+      expect(repository.updateRoundSettings).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  /** docs/real-time-game/only-one-correct-answer-option.md, D4–D5. */
+  describe('POST /api/guesses — only one correct and keep trying', () => {
+    const scan = {
+      gameId: '507f1f77bcf86cd799439017',
+      questionId: '507f1f77bcf86cd799439018',
+      pairName: 'green',
+      badgeName: 'green',
+      cardUid: '5B:6F:B8:08',
+      slotLabel: 'A' as const,
+    };
+    const correct = {
+      guessId: '507f1f77bcf86cd799439020',
+      answerOptionId: '507f1f77bcf86cd799439021',
+      slotLabel: 'A',
+      isCorrect: true,
+      cardLabel: 'A',
+      gameTitle: 'Demo Night',
+    };
+
+    beforeEach(() => {
+      repository.getStationNamesByGameId.mockResolvedValue(['green']);
+      repository.computeQuestionResult.mockResolvedValue({
+        gameId: scan.gameId,
+        questionId: scan.questionId,
+        correctSlotLabel: 'A',
+        wonBy: 'green',
+        results: [],
+      });
+    });
+
+    it('replies 201, then ends the round when the scan won it', async () => {
+      const res = createResponseMock();
+      repository.submitGuess.mockResolvedValue({ ...correct, wonRound: true });
+
+      await controller.submitGuess(scan, res as unknown as Response);
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ wonRound: true }));
+      expect(repository.setQuestionState).toHaveBeenCalledWith(
+        expect.objectContaining({ questionId: scan.questionId, state: 'closed' }),
+      );
+      expect(badgeStateService.sendToPairNames).toHaveBeenCalledWith(
+        ['green'],
+        expect.objectContaining({ type: 'question.closed', reason: 'first_correct', wonBy: 'green' }),
+      );
+      // Won: no need to ask whether everyone answered.
+      expect(repository.haveAllJoinedPlayersGuessed).not.toHaveBeenCalled();
+    });
+
+    it('refuses a scan for a round another badge won with 409 round_won', async () => {
+      const res = createResponseMock();
+      repository.submitGuess.mockRejectedValue(new RoundAlreadyWonError('white'));
+
+      await controller.submitGuess(scan, res as unknown as Response);
+
+      expect(res.status).toHaveBeenCalledWith(409);
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ code: 'round_won', wonBy: 'white' }));
+      expect(repository.setQuestionState).not.toHaveBeenCalled();
+    });
+
+    it('refuses a scan for a closed round with 409 round_closed', async () => {
+      const res = createResponseMock();
+      repository.submitGuess.mockRejectedValue(new QuestionNotOpenError());
+
+      await controller.submitGuess(scan, res as unknown as Response);
+
+      expect(res.status).toHaveBeenCalledWith(409);
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ code: 'round_closed' }));
+    });
+
+    it('keeps the round open after a wrong try, and tells the badge it can scan again', async () => {
+      const res = createResponseMock();
+      repository.submitGuess.mockResolvedValue({
+        ...correct,
+        guessId: '',
+        attemptId: '507f1f77bcf86cd799439022',
+        slotLabel: 'B',
+        isCorrect: false,
+        canRetry: true,
+      });
+      repository.haveAllJoinedPlayersGuessed.mockResolvedValue(true);
+
+      await controller.submitGuess({ ...scan, slotLabel: 'B' }, res as unknown as Response);
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ canRetry: true, isCorrect: false }));
+      expect(badgeStateService.broadcastDashboard).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'nfc.tagged', canRetry: true }),
+      );
+      expect(repository.markJoinedByGuess).toHaveBeenCalledWith(scan.gameId, 'green');
+      expect(repository.setQuestionState).not.toHaveBeenCalled();
+    });
+
+    it('still closes on all answered when the round was not won', async () => {
+      const res = createResponseMock();
+      repository.submitGuess.mockResolvedValue({ ...correct, isCorrect: false, slotLabel: 'B' });
+      repository.haveAllJoinedPlayersGuessed.mockResolvedValue(true);
+      repository.computeQuestionResult.mockResolvedValue({
+        gameId: scan.gameId,
+        questionId: scan.questionId,
+        correctSlotLabel: 'A',
+        results: [],
+      });
+
+      await controller.submitGuess(scan, res as unknown as Response);
+
+      expect(badgeStateService.sendToPairNames).toHaveBeenCalledWith(
+        ['green'],
+        expect.objectContaining({ type: 'question.closed', reason: 'all_pairs_answered' }),
+      );
+    });
+  });
+
   describe('POST /api/games/:gameId/state', () => {
     it('returns 400 when gameId is not a valid ObjectId', async () => {
       const res = createResponseMock();
@@ -943,7 +1216,7 @@ describe('GameFlowController', () => {
 
     it('transitions game to lobby and emits game.opened to controllers', async () => {
       const res = createResponseMock();
-      repository.setGameState.mockResolvedValue({ gameId: '507f1f77bcf86cd799439011', state: 'lobby' });
+      repository.setGameState.mockResolvedValue({ gameId: '507f1f77bcf86cd799439011', state: 'lobby', previousState: 'ready' });
       repository.getStationNamesByGameId.mockResolvedValue(['white', 'red']);
 
       await controller.setGameState(
@@ -966,9 +1239,25 @@ describe('GameFlowController', () => {
       expect(res.status).toHaveBeenCalledWith(200);
     });
 
+    it('refuses Start when the card group has no card for a slot the questions use', async () => {
+      const res = createResponseMock();
+      repository.getCardSlotCheck.mockResolvedValue({
+        groupSlots: ['A', 'B', 'C', 'D'],
+        missing: [{ slotLabel: 'E', questionSequences: [3] }],
+      });
+
+      await controller.setGameState('507f1f77bcf86cd799439011', { state: 'active' }, res as unknown as Response);
+
+      expect(res.status).toHaveBeenCalledWith(409);
+      expect(res.json).toHaveBeenCalledWith({
+        error: 'Question 3 uses E, but this card group has A–D. Attach a group with a card for every slot.',
+      });
+      expect(repository.setGameState).not.toHaveBeenCalled();
+    });
+
     it('transitions game to active and emits game.started to controllers', async () => {
       const res = createResponseMock();
-      repository.setGameState.mockResolvedValue({ gameId: '507f1f77bcf86cd799439011', state: 'active' });
+      repository.setGameState.mockResolvedValue({ gameId: '507f1f77bcf86cd799439011', state: 'active', previousState: 'lobby' });
       repository.getStationNamesByGameId.mockResolvedValue(['white']);
       repository.openNextQuestionForGame.mockResolvedValue('507f1f77bcf86cd799439015');
 
@@ -993,30 +1282,75 @@ describe('GameFlowController', () => {
       expect(res.status).toHaveBeenCalledWith(200);
     });
 
+    it('sends game.paused to bound controllers on Pause', async () => {
+      repository.setGameState.mockResolvedValue({
+        gameId: '507f1f77bcf86cd799439011',
+        state: 'paused',
+        previousState: 'active',
+      });
+      repository.getStationNamesByGameId.mockResolvedValue(['white']);
+
+      await controller.setGameState('507f1f77bcf86cd799439011', { state: 'paused' }, createResponseMock() as unknown as Response);
+
+      expect(badgeStateService.sendToPairNames).toHaveBeenCalledWith(
+        ['white'],
+        expect.objectContaining({ type: 'game.paused', gameId: '507f1f77bcf86cd799439011' }),
+      );
+    });
+
+    it('sends game.resumed on Resume and opens no new round', async () => {
+      const res = createResponseMock();
+      repository.setGameState.mockResolvedValue({
+        gameId: '507f1f77bcf86cd799439011',
+        state: 'active',
+        previousState: 'paused',
+      });
+      repository.getStationNamesByGameId.mockResolvedValue(['white']);
+
+      await controller.setGameState('507f1f77bcf86cd799439011', { state: 'active' }, res as unknown as Response);
+
+      expect(badgeStateService.sendToPairNames).toHaveBeenCalledWith(
+        ['white'],
+        expect.objectContaining({ type: 'game.resumed', gameId: '507f1f77bcf86cd799439011' }),
+      );
+      expect(badgeStateService.sendToPairNames).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ type: 'game.started' }),
+      );
+      expect(repository.openNextQuestionForGame).not.toHaveBeenCalled();
+      expect(res.json).toHaveBeenCalledWith({ ok: true, gameId: '507f1f77bcf86cd799439011', state: 'active' });
+    });
+
     it('counts a Leitner game down into its first round instead of opening it at once', async () => {
-      const leitnerFlow = { onGameState: jest.fn(), countdown: jest.fn(), setAutoEnd: jest.fn() };
+      const roundFlow = { onGameState: jest.fn(), countdown: jest.fn(), setAutoEnd: jest.fn() };
       const flowController = new GameFlowController(
         repository,
         badgeStateService as unknown as BadgeStateService,
         nfcCardService,
         gameExportService as unknown as GameExportService,
-        leitnerFlow as unknown as LeitnerFlowService,
+        roundFlow as unknown as RoundFlowService,
       );
       const leitnerGame = {
         id: '507f1f77bcf86cd799439011',
         title: 'Leitner: Player 7F3A · ch. 27',
         kind: 'leitner-solo' as const,
         leitner: { playerId: '507f1f77bcf86cd7994390aa', book: 'korean-language-book', chapter: '27', scope: 'chapter' as const },
+        origin: null,
         exportError: null,
         exportAttemptedAt: null,
+        autoAdvance: true,
+        revealSeconds: 5,
+        onlyOneCorrect: false,
+        keepTrying: false,
         state: 'active' as const,
         createdAt: new Date().toISOString(),
         startedAt: null,
         endedAt: null,
+        pause: null,
         questions: [],
         boundPairs: [],
       };
-      repository.setGameState.mockResolvedValue({ gameId: '507f1f77bcf86cd799439011', state: 'active' });
+      repository.setGameState.mockResolvedValue({ gameId: '507f1f77bcf86cd799439011', state: 'active', previousState: 'lobby' });
       repository.getStationNamesByGameId.mockResolvedValue(['white']);
       repository.getGameDetail.mockResolvedValue(leitnerGame);
       const res = createResponseMock();
@@ -1024,8 +1358,51 @@ describe('GameFlowController', () => {
       await flowController.setGameState('507f1f77bcf86cd799439011', { state: 'active' }, res as unknown as Response);
 
       expect(repository.openNextQuestionForGame).not.toHaveBeenCalled();
-      expect(leitnerFlow.onGameState).toHaveBeenCalledWith(leitnerGame, 'active');
+      expect(roundFlow.onGameState).toHaveBeenCalledWith(leitnerGame, 'active');
       expect(res.status).toHaveBeenCalledWith(200);
+    });
+
+    it('counts a class game whose rounds open by themselves down into round 1, and opens it at once otherwise', async () => {
+      const roundFlow = { onGameState: jest.fn(), countdown: jest.fn(), setAutoEnd: jest.fn() };
+      const flowController = new GameFlowController(
+        repository,
+        badgeStateService as unknown as BadgeStateService,
+        nfcCardService,
+        gameExportService as unknown as GameExportService,
+        roundFlow as unknown as RoundFlowService,
+      );
+      const classGame = (autoAdvance: boolean) => ({
+        id: '507f1f77bcf86cd799439011',
+        title: 'Story quiz',
+        kind: 'class' as const,
+        leitner: null,
+        origin: null,
+        exportError: null,
+        exportAttemptedAt: null,
+        autoAdvance,
+        revealSeconds: 5,
+        onlyOneCorrect: false,
+        keepTrying: false,
+        state: 'active' as const,
+        createdAt: '2026-12-27T09:00:00.000Z',
+        startedAt: null,
+        endedAt: null,
+        pause: null,
+        questions: [],
+        boundPairs: [],
+      });
+      repository.setGameState.mockResolvedValue({ gameId: '507f1f77bcf86cd799439011', state: 'active', previousState: 'lobby' });
+      repository.getStationNamesByGameId.mockResolvedValue(['white']);
+
+      repository.getGameDetail.mockResolvedValue(classGame(true));
+      await flowController.setGameState('507f1f77bcf86cd799439011', { state: 'active' }, createResponseMock() as unknown as Response);
+      expect(repository.openNextQuestionForGame).not.toHaveBeenCalled();
+      expect(roundFlow.onGameState).toHaveBeenCalledWith(classGame(true), 'active');
+
+      repository.getGameDetail.mockResolvedValue(classGame(false));
+      repository.openNextQuestionForGame.mockResolvedValue(null);
+      await flowController.setGameState('507f1f77bcf86cd799439011', { state: 'active' }, createResponseMock() as unknown as Response);
+      expect(repository.openNextQuestionForGame).toHaveBeenCalledTimes(1);
     });
 
     it('emits enriched per-pair game.ended when game completes', async () => {
@@ -1033,6 +1410,7 @@ describe('GameFlowController', () => {
       repository.setGameState.mockResolvedValue({
         gameId: '507f1f77bcf86cd799439011',
         state: 'completed',
+        previousState: 'active',
       });
       repository.getStationNamesByGameId.mockResolvedValue(['green', 'white']);
       repository.getGameScores.mockResolvedValue({
@@ -1077,6 +1455,7 @@ describe('GameFlowController', () => {
       repository.setGameState.mockResolvedValue({
         gameId: '507f1f77bcf86cd799439011',
         state: 'completed',
+        previousState: 'active',
       });
       repository.getStationNamesByGameId.mockResolvedValue(['power-cable']);
       repository.getGameScores.mockResolvedValue({
@@ -1116,18 +1495,24 @@ describe('GameFlowController', () => {
         title: 'Leitner: Player 7F3A · ch. 27',
         kind: 'leitner-solo' as const,
         leitner: { playerId: '507f1f77bcf86cd7994390aa', book: 'korean-language-book', chapter: '27', scope: 'chapter' as const },
+        origin: null,
         exportError: null,
         exportAttemptedAt: null,
+        autoAdvance: true,
+        revealSeconds: 5,
+        onlyOneCorrect: false,
+        keepTrying: false,
         state: 'completed' as const,
         createdAt: new Date().toISOString(),
         startedAt: null,
         endedAt: null,
+        pause: null,
         questions: [],
         boundPairs: [],
       };
 
       beforeEach(() => {
-        repository.setGameState.mockResolvedValue({ gameId: '507f1f77bcf86cd799439011', state: 'completed' });
+        repository.setGameState.mockResolvedValue({ gameId: '507f1f77bcf86cd799439011', state: 'completed', previousState: 'active' });
         repository.getStationNamesByGameId.mockResolvedValue([]);
         repository.recordExportFailure.mockResolvedValue(undefined);
       });
@@ -1157,22 +1542,22 @@ describe('GameFlowController', () => {
       });
 
       it('ends and exports the game when the Leitner flow ends it after the final round', async () => {
-        const leitnerFlow = { onGameState: jest.fn(), countdown: jest.fn(), setAutoEnd: jest.fn() };
+        const roundFlow = { onGameState: jest.fn(), countdown: jest.fn(), setAutoEnd: jest.fn() };
         new GameFlowController(
           repository,
           badgeStateService as unknown as BadgeStateService,
           nfcCardService,
           gameExportService as unknown as GameExportService,
-          leitnerFlow as unknown as LeitnerFlowService,
+          roundFlow as unknown as RoundFlowService,
         );
-        const autoEnd = leitnerFlow.setAutoEnd.mock.calls[0][0] as (gameId: string) => Promise<void>;
+        const autoEnd = roundFlow.setAutoEnd.mock.calls[0][0] as (gameId: string) => Promise<void>;
         repository.getGameDetail.mockResolvedValue(leitnerDetail);
         gameExportService.exportGame.mockResolvedValue({ ok: true, statementsSent: 3, deleted: true, summary: null });
 
         await autoEnd('507f1f77bcf86cd799439011');
 
         expect(repository.setGameState).toHaveBeenCalledWith({ gameId: '507f1f77bcf86cd799439011', state: 'completed' });
-        expect(leitnerFlow.onGameState).toHaveBeenCalledWith(leitnerDetail, 'completed');
+        expect(roundFlow.onGameState).toHaveBeenCalledWith(leitnerDetail, 'completed');
         expect(gameExportService.exportGame).toHaveBeenCalledWith('507f1f77bcf86cd799439011');
       });
 
@@ -1203,6 +1588,7 @@ describe('GameFlowController', () => {
       repository.setGameState.mockResolvedValue({
         gameId: '507f1f77bcf86cd799439011',
         state: 'completed',
+        previousState: 'active',
       });
       repository.getStationNamesByGameId.mockResolvedValue(['white']);
       repository.getGameScores.mockResolvedValue({
@@ -1246,7 +1632,7 @@ describe('GameFlowController', () => {
 
     it('sends station-wide events once per station room', async () => {
       const res = createResponseMock();
-      repository.setGameState.mockResolvedValue({ gameId: '507f1f77bcf86cd799439011', state: 'lobby' });
+      repository.setGameState.mockResolvedValue({ gameId: '507f1f77bcf86cd799439011', state: 'lobby', previousState: 'ready' });
       repository.getStationNamesByGameId.mockResolvedValue(['white']);
 
       await controller.setGameState(
@@ -1267,6 +1653,7 @@ describe('GameFlowController', () => {
       repository.setGameState.mockResolvedValue({
         gameId: '507f1f77bcf86cd799439011',
         state: 'ready',
+        previousState: 'completed',
       });
       repository.getStationNamesByGameId.mockResolvedValue(['green']);
 
@@ -1288,6 +1675,7 @@ describe('GameFlowController', () => {
       repository.setGameState.mockResolvedValue({
         gameId: '507f1f77bcf86cd799439011',
         state: 'ready',
+        previousState: 'completed',
       });
       repository.getStationNamesByGameId.mockResolvedValue(['green']);
 
@@ -1316,7 +1704,7 @@ describe('GameFlowController', () => {
       });
       repository.setGameState.mockImplementation(async () => {
         order.push('setGameState');
-        return { gameId: '507f1f77bcf86cd799439011', state: 'ready' };
+        return { gameId: '507f1f77bcf86cd799439011', state: 'ready', previousState: 'completed' };
       });
 
       await controller.setGameState(
@@ -1340,7 +1728,7 @@ describe('GameFlowController', () => {
 
     it('re-syncs bound stations from their live roster on Open for Joining', async () => {
       const res = createResponseMock();
-      repository.setGameState.mockResolvedValue({ gameId: '507f1f77bcf86cd799439011', state: 'lobby' });
+      repository.setGameState.mockResolvedValue({ gameId: '507f1f77bcf86cd799439011', state: 'lobby', previousState: 'ready' });
       repository.getStationNamesByGameId.mockResolvedValue(['power-cable', 'orange']);
       badgeStateService.getStationRoster.mockImplementation((name: string) =>
         name === 'power-cable' ? ['power-cable', 'black'] : null,
@@ -1387,6 +1775,124 @@ describe('GameFlowController', () => {
       );
 
       expect(res.status).toHaveBeenCalledWith(400);
+    });
+  });
+
+  describe('hardware faults (docs/hardware/hardware-failures.md)', () => {
+    const GAME = '507f1f77bcf86cd799439011';
+    const fault: HardwareFault = {
+      kind: 'nfc-failed',
+      stationName: 'white',
+      badgeName: 'purple',
+      detail: 'EIO',
+      detectedAt: '2026-12-27T09:00:00.000Z',
+    };
+    let autoPause: HardwareAutoPause | null;
+    const hardwareWatch = {
+      setAutoPause: jest.fn((fn: HardwareAutoPause) => {
+        autoPause = fn;
+      }),
+      getGameHardware: jest.fn(),
+      acknowledge: jest.fn(),
+      refresh: jest.fn().mockResolvedValue(undefined),
+    };
+    let hwController: GameFlowController;
+
+    beforeEach(() => {
+      autoPause = null;
+      hardwareWatch.getGameHardware.mockResolvedValue({ faults: [fault], warnings: [] });
+      hwController = new GameFlowController(
+        repository,
+        badgeStateService as unknown as BadgeStateService,
+        nfcCardService,
+        gameExportService as unknown as GameExportService,
+        undefined,
+        hardwareWatch as unknown as HardwareWatchService,
+      );
+      repository.getStationNamesByGameId.mockResolvedValue(['white']);
+    });
+
+    it('refuses Start with a bound badge that has a fault, listing the faults', async () => {
+      const res = createResponseMock();
+
+      await hwController.setGameState(GAME, { state: 'active' }, res as unknown as Response);
+
+      expect(res.status).toHaveBeenCalledWith(409);
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({ error: expect.any(String), hardwareFaults: [fault] }),
+      );
+      expect(repository.setGameState).not.toHaveBeenCalled();
+    });
+
+    it('starts or resumes anyway with ignoreHardware, and those faults no longer pause it', async () => {
+      const res = createResponseMock();
+      repository.setGameState.mockResolvedValue({ gameId: GAME, state: 'active', previousState: 'paused' });
+
+      await hwController.setGameState(GAME, { state: 'active', ignoreHardware: true }, res as unknown as Response);
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(hardwareWatch.acknowledge).toHaveBeenCalledWith(GAME, [fault]);
+      expect(repository.setGameState).toHaveBeenCalledWith({ gameId: GAME, state: 'active' });
+    });
+
+    it('starts as usual when no bound badge has a fault', async () => {
+      const res = createResponseMock();
+      hardwareWatch.getGameHardware.mockResolvedValue({ faults: [], warnings: [] });
+      repository.setGameState.mockResolvedValue({ gameId: GAME, state: 'active', previousState: 'lobby' });
+
+      await hwController.setGameState(GAME, { state: 'active' }, res as unknown as Response);
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(hardwareWatch.acknowledge).not.toHaveBeenCalled();
+    });
+
+    it('auto-pauses with reason hardware and tells the dashboard and the stations why', async () => {
+      const pause = { reason: 'hardware' as const, at: '2026-12-27T09:00:01.000Z', faults: [{ ...fault, recoveredAt: null }] };
+      repository.setGameState.mockResolvedValue({ gameId: GAME, state: 'paused', previousState: 'active' });
+      repository.getGameDetail.mockResolvedValue({
+        ...(await repository.getGameDetail(GAME))!,
+        state: 'paused',
+        pause,
+      });
+
+      await autoPause!(GAME, [fault]);
+
+      expect(repository.setGameState).toHaveBeenCalledWith({
+        gameId: GAME,
+        state: 'paused',
+        pause: { reason: 'hardware', faults: [fault] },
+      });
+      expect(badgeStateService.broadcastDashboard).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'game.state.changed', state: 'paused', pause }),
+      );
+      expect(badgeStateService.sendToPairNames).toHaveBeenCalledWith(
+        ['white'],
+        expect.objectContaining({ type: 'game.paused', gameId: GAME, reason: 'hardware' }),
+      );
+      expect(hardwareWatch.refresh).toHaveBeenCalled();
+    });
+
+    it('marks a referee pause as such for the stations', async () => {
+      repository.setGameState.mockResolvedValue({ gameId: GAME, state: 'paused', previousState: 'active' });
+
+      await hwController.setGameState(GAME, { state: 'paused' }, createResponseMock() as unknown as Response);
+
+      expect(repository.setGameState).toHaveBeenCalledWith({ gameId: GAME, state: 'paused' });
+      expect(badgeStateService.sendToPairNames).toHaveBeenCalledWith(
+        ['white'],
+        expect.objectContaining({ type: 'game.paused', reason: 'referee' }),
+      );
+    });
+
+    it('returns the live faults and warnings from GET /games/:id/hardware', async () => {
+      const res = createResponseMock();
+      const warning = { kind: 'badge-link-dropping', stationName: 'white', badgeName: 'spare', since: fault.detectedAt };
+      hardwareWatch.getGameHardware.mockResolvedValue({ faults: [fault], warnings: [warning] });
+
+      await hwController.getGameHardware(GAME, res as unknown as Response);
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith({ gameId: GAME, faults: [fault], warnings: [warning] });
     });
   });
 });

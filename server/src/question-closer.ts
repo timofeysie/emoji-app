@@ -1,16 +1,20 @@
 import type { GameDataRepository } from './persistence/game-data.repository';
 import type { BadgeStateService } from './badge-state.service';
-import type { LeitnerFlowService } from './learning/leitner-flow.service';
+import { advancesByItself, type RoundFlowService } from './games/round-flow.service';
 
-export type CloseReason = 'referee' | 'all_pairs_answered' | 'player_removed';
+/**
+ * Why a round closed. `first_correct`: a badge's correct scan won the round
+ * (`onlyOneCorrect`, docs/real-time-game/only-one-correct-answer-option.md).
+ */
+export type CloseReason = 'referee' | 'all_pairs_answered' | 'player_removed' | 'first_correct';
 
 /** Closes questions and broadcasts question.closed + question.result. */
 export class QuestionCloser {
   constructor(
     private readonly gameDataRepository: GameDataRepository,
     private readonly badgeStateService: BadgeStateService,
-    /** Leitner games open their next round by themselves after the reveal. */
-    private readonly leitnerFlow?: LeitnerFlowService,
+    /** Games whose rounds open by themselves (`advancesByItself`) open the next one after the reveal. */
+    private readonly roundFlow?: RoundFlowService,
   ) {}
 
   async closeAndNotify(gameId: string, questionId: string, reason: CloseReason): Promise<void> {
@@ -22,6 +26,9 @@ export class QuestionCloser {
     await this.gameDataRepository.resetPairReadiness(gameId);
 
     const serverTime = new Date().toISOString();
+    // Who won (and so who was too slow) comes with the result; both events carry it (D6).
+    const result = await this.gameDataRepository.computeQuestionResult(gameId, questionId);
+    const wonBy = result.wonBy;
     const stationNames = await this.gameDataRepository.getStationNamesByGameId(gameId);
     const gameDetail = await this.gameDataRepository.getGameDetail(gameId);
     const gameTitle = gameDetail?.title;
@@ -41,16 +48,18 @@ export class QuestionCloser {
       ...(gameTitle ? { gameTitle } : {}),
       questionId,
       isFinalRound,
-      // Leitner continuous flow: the next round opens by itself (question.countdown
+      reason,
+      ...(wonBy ? { wonBy } : {}),
+      // Continuous flow: the next round opens by itself (question.countdown
       // follows), so controllers skip the ready / wait prompt.
-      ...(gameDetail?.kind === 'leitner-solo' && this.leitnerFlow ? { autoNext: true } : {}),
+      ...(gameDetail && advancesByItself(gameDetail) && this.roundFlow ? { autoNext: true } : {}),
       serverTime,
     };
 
     console.log(
       `[GAME] server | question_closed | Question closed | questionId=${questionId}${
         gameTitle ? ` game="${gameTitle}"` : ''
-      } reason=${reason}`,
+      } reason=${reason}${wonBy ? ` wonBy=${wonBy}` : ''}`,
     );
 
     this.badgeStateService.broadcastDashboard(questionEvent);
@@ -58,21 +67,24 @@ export class QuestionCloser {
       this.badgeStateService.sendToPairNames(stationNames, questionEvent);
     }
 
-    const result = await this.gameDataRepository.computeQuestionResult(gameId, questionId);
     const resultEvent = {
       type: 'question.result' as const,
       ...result,
       serverTime,
     };
     console.log(
-      `[GAME] server | question_closed | Question closed | question.result players=${result.results.length} correctSlot=${result.correctSlotLabel}`,
+      `[GAME] server | question_closed | Question closed | question.result players=${result.results.length} correctSlot=${result.correctSlotLabel}` +
+        (wonBy ? ` wonBy=${wonBy}` : '') +
+        (result.results.some((row) => row.tooSlow)
+          ? ` tooSlow=[${result.results.filter((row) => row.tooSlow).map((row) => row.badgeName).join(',')}]`
+          : ''),
     );
     this.badgeStateService.broadcastDashboard(resultEvent);
     if (stationNames.length > 0) {
       this.badgeStateService.sendToPairNames(stationNames, resultEvent);
     }
 
-    this.leitnerFlow?.onQuestionClosed(gameDetail, isFinalRound);
+    this.roundFlow?.onQuestionClosed(gameDetail, isFinalRound);
   }
 
   /**

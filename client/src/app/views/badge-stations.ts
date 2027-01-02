@@ -6,6 +6,9 @@ export type DeviceBleStatus =
   | 'connected'
   | 'disconnected';
 
+/** Badge NFC reader health from the Pico's `HW:` reports; absent means `unknown`. */
+export type NfcStatus = 'ok' | 'missing' | 'failed' | 'unknown';
+
 export type StatusChangedEvent = {
   controllerId: string;
   badgeId: string;
@@ -26,6 +29,10 @@ export type StatusChangedEvent = {
   picoVersion?: string;
   /** Controller battery level 0–100 from INA219; absent when unavailable. */
   batteryLevel?: number | null;
+  /** NFC reader health; absent on old Zero firmware (= `unknown`). */
+  nfcStatus?: NfcStatus;
+  /** Errno name or `ver:0x..`, e.g. "EIO", "no-report". */
+  nfcError?: string;
 };
 
 export type EmojiSentEvent = {
@@ -46,6 +53,11 @@ export type EmojiSentEvent = {
 export type StationSlot = {
   badgeName: string;
   status?: StatusChangedEvent;
+  /**
+   * Server time the link dropped, when this slot was live `connected` and its
+   * next status was not. Cleared on reconnect. Drives the orange grace period.
+   */
+  droppedAt?: string;
 };
 
 /** One controller `pairName` and its configured badges; each badge is a player. */
@@ -84,6 +96,9 @@ type StationSnapshot = {
     badgeId: string | null;
     bleStatus: DeviceBleStatus;
     picoVersion: string | null;
+    /** Absent on servers before hardware-failures step 4. */
+    nfcStatus?: NfcStatus;
+    nfcError?: string | null;
     timestamp: string | null;
   }>;
 };
@@ -153,10 +168,28 @@ export function applyStatusToStations(
       rosterReported: previous.rosterReported || reported != null,
       slots: {
         ...previous.slots,
-        [slotName]: { badgeName: slotName, status },
+        [slotName]: {
+          badgeName: slotName,
+          status,
+          ...droppedAtAfter(previous.slots[slotName], status),
+        },
       },
     },
   };
+}
+
+/** Keep or start the drop time: a live link that stops being `connected` dropped now. */
+function droppedAtAfter(
+  previous: StationSlot | undefined,
+  status: StatusChangedEvent,
+): Pick<StationSlot, 'droppedAt'> {
+  if (status.bleStatus === 'connected') {
+    return {};
+  }
+  if (previous?.droppedAt) {
+    return { droppedAt: previous.droppedAt };
+  }
+  return isLiveConnected(previous?.status) ? { droppedAt: status.timestamp } : {};
 }
 
 export function applyEmojiToStations(
@@ -191,6 +224,8 @@ function stationsFromServer(snapshots: StationSnapshot[]): StationsByName {
                 badgeName: slot.badgeName,
                 badgeNames: snapshot.badgeNames,
                 picoVersion: slot.picoVersion ?? undefined,
+                ...(slot.nfcStatus ? { nfcStatus: slot.nfcStatus } : {}),
+                ...(slot.nfcError ? { nfcError: slot.nfcError } : {}),
               },
       };
     }
@@ -237,12 +272,12 @@ export function stationsFromSnapshot(data: BadgesSnapshotResponse): StationsByNa
 const STALE_CONNECTED_MS = 90_000;
 
 /** `connected` with recent liveness; the server never synthesizes `offline`. */
-export function isLiveConnected(status?: StatusChangedEvent): boolean {
+export function isLiveConnected(status?: StatusChangedEvent, now = Date.now()): boolean {
   if (status?.bleStatus !== 'connected') {
     return false;
   }
   const t = new Date(status.timestamp).getTime();
-  return !Number.isNaN(t) && Date.now() - t <= STALE_CONNECTED_MS;
+  return !Number.isNaN(t) && now - t <= STALE_CONNECTED_MS;
 }
 
 /** The controller posted any status recently (connected badges post liveness). */
@@ -259,4 +294,91 @@ export function connectedSlotCount(station: StationRecord): number {
 
 export function sortedStations(stations: StationsByName): StationRecord[] {
   return Object.values(stations).sort((a, b) => a.pairName.localeCompare(b.pairName));
+}
+
+/** Same as the server's BADGE_LOST_GRACE_MS: a dropped link is a warning this long, then a fault. */
+export const BADGE_LOST_GRACE_MS = 5_000;
+
+/**
+ * How a badge is doing, for its name colour (hardware-failures.md 5.1):
+ * `warning` (orange) while a dropped link is in its grace period, `fault`
+ * (red) for a broken NFC reader, a lost badge or a lost controller.
+ */
+export type BadgeHealth =
+  | { level: 'healthy' }
+  | { level: 'warning'; reason: 'badge-link-dropping' }
+  | {
+      level: 'fault';
+      reason: 'nfc-missing' | 'nfc-failed' | 'badge-lost' | 'controller-lost';
+      detail?: string;
+    };
+
+/** NFC status of a slot; missing (old firmware or never reported) is `unknown`. */
+export function nfcStatusOf(status?: StatusChangedEvent): NfcStatus {
+  return status?.nfcStatus ?? 'unknown';
+}
+
+/**
+ * The Badges page's own reading of a slot. Only a slot that was live counts:
+ * a badge that never connected is not a fault, it just isn't there.
+ */
+export function slotHealth(slot: StationSlot | undefined, now = Date.now()): BadgeHealth {
+  const status = slot?.status;
+  if (!status) {
+    return { level: 'healthy' };
+  }
+  if (status.bleStatus === 'connected') {
+    if (!isLiveConnected(status, now)) {
+      return { level: 'fault', reason: 'controller-lost' };
+    }
+    const nfc = nfcStatusOf(status);
+    if (nfc === 'failed' || nfc === 'missing') {
+      return { level: 'fault', reason: `nfc-${nfc}`, detail: status.nfcError };
+    }
+    return { level: 'healthy' };
+  }
+  if (!slot.droppedAt) {
+    return { level: 'healthy' };
+  }
+  const since = new Date(slot.droppedAt).getTime();
+  if (!Number.isNaN(since) && now - since < BADGE_LOST_GRACE_MS) {
+    return { level: 'warning', reason: 'badge-link-dropping' };
+  }
+  return { level: 'fault', reason: 'badge-lost' };
+}
+
+/** Milliseconds until a grace-period warning turns into a fault, or null. */
+export function msUntilHealthChange(slot: StationSlot | undefined, now = Date.now()): number | null {
+  if (!slot?.droppedAt || slot.status?.bleStatus === 'connected') {
+    return null;
+  }
+  const left = new Date(slot.droppedAt).getTime() + BADGE_LOST_GRACE_MS - now;
+  return Number.isNaN(left) || left <= 0 ? null : left;
+}
+
+/** Badge-name classes for a health level; shared by the badge card and the referee's player chips. */
+export const BADGE_HEALTH_NAME_CLASS: Record<BadgeHealth['level'], string> = {
+  healthy: '',
+  warning: 'text-orange-600 dark:text-orange-400',
+  fault: 'text-destructive',
+};
+
+/** Hover text for the badge name; empty when healthy. */
+export function badgeHealthTitle(health: BadgeHealth): string | undefined {
+  if (health.level === 'warning') {
+    return 'Lost contact with the controller — reconnecting…';
+  }
+  if (health.level === 'healthy') {
+    return undefined;
+  }
+  switch (health.reason) {
+    case 'nfc-failed':
+      return `NFC reader stopped responding${health.detail ? ` (${health.detail})` : ''}`;
+    case 'nfc-missing':
+      return 'NFC reader not found at startup';
+    case 'badge-lost':
+      return 'Badge lost its connection to the controller';
+    case 'controller-lost':
+      return 'Controller stopped reporting';
+  }
 }

@@ -24,6 +24,7 @@ import {
   Laugh,
   Loader2,
   Meh,
+  Nfc,
   Power,
   ScanLine,
   Skull,
@@ -55,14 +56,20 @@ import { getWsUrl } from '../shared/ws-url';
 import {
   applyEmojiToStations,
   applyStatusToStations,
+  BADGE_HEALTH_NAME_CLASS,
+  badgeHealthTitle,
   connectedSlotCount,
   isLiveConnected,
+  msUntilHealthChange,
+  nfcStatusOf,
   playerNameOf,
+  slotHealth,
   sortedStations,
   stationsFromSnapshot,
   type BadgesSnapshotResponse,
   type DeviceBleStatus,
   type EmojiSentEvent,
+  type NfcStatus,
   type StationRecord,
   type StationSlot,
   type StationsByName,
@@ -112,6 +119,8 @@ type WsEnvelope =
       slotLabel?: string;
       cardLabel?: string;
       isCorrect?: boolean;
+      /** A wrong try: the badge can scan again (keepTrying). */
+      canRetry?: boolean;
       serverTime: string;
     }
   | {
@@ -126,6 +135,10 @@ type WsEnvelope =
       gameId: string;
       gameTitle?: string;
       questionId: string;
+      /** Why it closed: `first_correct` when a badge won it (onlyOneCorrect). */
+      reason?: string;
+      /** The badge whose correct scan won the round. */
+      wonBy?: string;
       serverTime: string;
     }
   | {
@@ -140,7 +153,11 @@ type WsEnvelope =
         badgeName?: string;
         slotLabel: string | null;
         isCorrect: boolean;
+        /** The round was won by another badge before this one scanned. */
+        tooSlow?: boolean;
       }>;
+      /** The badge whose correct scan won the round. */
+      wonBy?: string;
       serverTime: string;
     };
 
@@ -170,6 +187,8 @@ type NfcTagEvent = {
   cardUid?: string;
   slotLabel?: string;
   isCorrect?: boolean;
+  /** A wrong try: the badge can scan again (keepTrying). */
+  canRetry?: boolean;
   serverTime: string;
 };
 
@@ -320,7 +339,14 @@ function ClientBadgeIcon({ className }: { className?: string }) {
   );
 }
 
-function BleConnectionRow({ status }: { status?: StatusChangedEvent }) {
+function BleConnectionRow({
+  status,
+  notConnected = false,
+}: {
+  status?: StatusChangedEvent;
+  /** The slot has never had a badge (no badgeId): say "not connected", not "scanning". */
+  notConnected?: boolean;
+}) {
   const display = resolveBleDisplay(status);
 
   const lineClass = cn(
@@ -364,8 +390,9 @@ function BleConnectionRow({ status }: { status?: StatusChangedEvent }) {
     display === 'connecting' && 'animate-spin',
   );
 
-  const ariaLabel =
-    display === 'unknown'
+  const ariaLabel = notConnected
+    ? 'Badge not connected'
+    : display === 'unknown'
       ? 'Bluetooth link status unknown'
       : display === 'connected'
         ? 'Controller linked to badge over Bluetooth'
@@ -668,15 +695,59 @@ type StationGameProps = {
   winnerPairNames: Set<string> | null;
 };
 
-const SLOT_STATUS_LABELS: Record<DisplayBleStatus, string> = {
-  connected: 'connected',
-  connecting: 'connecting',
-  scanning: 'scanning',
-  startup: 'starting',
-  disconnected: 'disconnected',
-  offline: 'offline',
-  unknown: 'not connected',
+/** No game on screen (e.g. a badge card reused outside the Badges page). */
+const NO_GAME: StationGameProps = {
+  activeGame: null,
+  joinsByPair: {},
+  nfcByPair: {},
+  answerByPair: {},
+  questionPhase: 'none',
+  resultsByPair: {},
+  winnerPairNames: null,
 };
+
+function nfcStatusLabel(nfc: NfcStatus, error?: string): string {
+  switch (nfc) {
+    case 'ok':
+      return 'NFC reader working';
+    case 'failed':
+      return `NFC reader stopped responding${error ? ` (${error})` : ''}`;
+    case 'missing':
+      return 'NFC reader not found at startup';
+    case 'unknown':
+      return 'NFC status unknown (badge firmware too old)';
+  }
+}
+
+/** The badge's NFC reader health, top-right of a live badge card. */
+function NfcStatusIcon({ status }: { status?: StatusChangedEvent }) {
+  const nfc = nfcStatusOf(status);
+  const broken = nfc === 'failed' || nfc === 'missing';
+  const label = nfcStatusLabel(nfc, status?.nfcError);
+  return (
+    <span
+      className={cn(
+        'relative inline-flex h-4 w-4 shrink-0 items-center justify-center',
+        nfc === 'ok' && 'text-primary',
+        broken && 'text-destructive',
+        nfc === 'failed' && 'animate-pulse',
+        nfc === 'unknown' && 'text-muted-foreground/60',
+      )}
+      role="img"
+      aria-label={label}
+      title={label}
+      data-nfc-status={nfc}
+    >
+      <Nfc className="h-4 w-4" strokeWidth={2} aria-hidden />
+      {broken && (
+        <span
+          className="absolute left-1/2 top-1/2 h-0.5 w-5 -translate-x-1/2 -translate-y-1/2 -rotate-45 rounded-full bg-current ring-1 ring-background"
+          aria-hidden
+        />
+      )}
+    </span>
+  );
+}
 
 function StationCardHeader({
   station,
@@ -754,6 +825,7 @@ function SlotNfcChip({ nfcEvent, correct }: { nfcEvent: NfcTagEvent; correct?: b
       <ScanLine className="h-2.5 w-2.5" strokeWidth={2} aria-hidden />
       NFC
       {nfcEvent.slotLabel ? ` · ${nfcEvent.slotLabel}` : ''}
+      {correct === false && nfcEvent.canRetry ? ' · Trying again' : ''}
     </motion.span>
   );
 }
@@ -813,20 +885,38 @@ function StationGameSummary({ station, game }: { station: StationRecord; game: S
   );
 }
 
-function StationSlotCard({
+/** Re-render when a dropped link's grace period ends, so the name turns from orange to red. */
+function useSlotHealth(slot: StationSlot) {
+  const [, setTick] = useState(0);
+  const wait = msUntilHealthChange(slot);
+  useEffect(() => {
+    if (wait == null) return;
+    const timer = window.setTimeout(() => setTick((n) => n + 1), wait + 50);
+    return () => window.clearTimeout(timer);
+  }, [wait, slot.droppedAt]);
+  return slotHealth(slot);
+}
+
+/**
+ * One badge (roster slot) on a station: name, BLE link, NFC reader health,
+ * versions and what the badge shows. Exported so the referee's hardware
+ * dialog can show the same live card.
+ */
+export function BadgeSlotCard({
   station,
   slot,
-  nfcCardMap,
-  versionInfo,
-  game,
+  nfcCardMap = {},
+  versionInfo = null,
+  game = NO_GAME,
 }: {
   station: StationRecord;
   slot: StationSlot;
-  nfcCardMap: NfcCardMap;
-  versionInfo: VersionInfo | null;
-  game: StationGameProps;
+  nfcCardMap?: NfcCardMap;
+  versionInfo?: VersionInfo | null;
+  game?: StationGameProps;
 }) {
   const status = slot.status;
+  const health = useSlotHealth(slot);
   const display = resolveBleDisplay(status);
   const live = display === 'connected';
   const picoVersion = status?.picoVersion;
@@ -838,10 +928,7 @@ function StationSlotCard({
   const badgeId = status?.badgeId && status.badgeId !== 'unknown' ? status.badgeId : null;
   // The Zero posts `scanning` for every roster name at boot; an unpowered badge never
   // posts again, so a slot with no badgeId reads as not connected rather than scanning.
-  const label =
-    live || display === 'connecting' || badgeId
-      ? SLOT_STATUS_LABELS[display]
-      : SLOT_STATUS_LABELS.unknown;
+  const notConnected = !live && display !== 'connecting' && !badgeId;
 
   return (
     <div
@@ -850,26 +937,22 @@ function StationSlotCard({
         live ? 'bg-background' : 'bg-muted/20',
       )}
     >
-      <div className="flex items-baseline justify-between gap-1">
+      <div className="flex items-start justify-between gap-1">
         <p
           className={cn(
             'min-w-0 break-words text-xs font-semibold leading-tight',
-            !live && 'text-muted-foreground',
+            health.level === 'healthy'
+              ? !live && 'text-muted-foreground'
+              : BADGE_HEALTH_NAME_CLASS[health.level],
           )}
+          title={badgeHealthTitle(health)}
+          data-badge-health={health.level}
         >
           {slot.badgeName}
         </p>
-        <TextReveal
-          revealKey={label}
-          className={cn(
-            'shrink-0 text-[10px] leading-tight',
-            live ? 'text-primary' : 'text-muted-foreground',
-          )}
-        >
-          {label}
-        </TextReveal>
+        {live && <NfcStatusIcon status={status} />}
       </div>
-      <BleConnectionRow status={status} />
+      <BleConnectionRow status={status} notConnected={notConnected} />
       {station.badgeNames.length > 1 && <SlotGameLine badgeName={slot.badgeName} game={game} />}
       {(knownPico || badgeId) && (
         <div className="flex flex-col gap-0.5 text-[10px] leading-tight text-muted-foreground">
@@ -926,7 +1009,7 @@ function StationCardBody({
         )}
         <div className="flex flex-wrap gap-1.5">
           {station.badgeNames.map((badgeName) => (
-            <StationSlotCard
+            <BadgeSlotCard
               key={badgeName}
               station={station}
               slot={station.slots[badgeName] ?? { badgeName }}
@@ -949,6 +1032,13 @@ function formatShortTime(ts?: string): string {
 }
 
 function ResultChip({ result }: { result: QuestionResultEntry }) {
+  if (result.tooSlow) {
+    return (
+      <span className="rounded bg-orange-50 px-1 py-0.5 text-[10px] font-medium text-orange-700">
+        ✗ Too slow
+      </span>
+    );
+  }
   if (result.slotLabel == null) {
     return (
       <span className="rounded bg-muted px-1 py-0.5 text-[10px] text-muted-foreground">
@@ -960,12 +1050,14 @@ function ResultChip({ result }: { result: QuestionResultEntry }) {
     return (
       <span className="rounded bg-blue-50 px-1 py-0.5 text-[10px] font-medium text-blue-700">
         ✓ {result.slotLabel}
+        {result.wonRound ? ' · Won the round' : ''}
       </span>
     );
   }
   return (
     <span className="rounded bg-red-50 px-1 py-0.5 text-[10px] font-medium text-red-700">
       ✗ {result.slotLabel}
+      {result.canRetry ? ' · Trying again' : ''}
     </span>
   );
 }
@@ -1039,6 +1131,7 @@ function BadgeCardGameSection({
               result={{
                 slotLabel: nfcEvent.slotLabel ?? null,
                 isCorrect: answerByPair[pairName],
+                canRetry: nfcEvent.canRetry,
               }}
             />
           )}
@@ -1392,7 +1485,10 @@ export const BadgesView = () => {
           setQuestionPhase('closed');
           logGameState(
             'question_closed',
-            `WS question.closed questionId=${message.questionId} ${refFor(message.gameId, message.gameTitle)} icon=book-alert`,
+            `WS question.closed questionId=${message.questionId}` +
+              (message.reason ? ` reason=${message.reason}` : '') +
+              (message.wonBy ? ` wonBy=${message.wonBy}` : '') +
+              ` ${refFor(message.gameId, message.gameTitle)} icon=book-alert`,
           );
           return;
         }
@@ -1405,6 +1501,8 @@ export const BadgesView = () => {
             next[player] = {
               slotLabel: row.slotLabel,
               isCorrect: row.isCorrect,
+              ...(row.tooSlow ? { tooSlow: true } : {}),
+              ...(message.wonBy && message.wonBy === player ? { wonRound: true } : {}),
             };
             nextAnswers[player] = row.slotLabel != null ? row.isCorrect : false;
           }
@@ -1415,7 +1513,12 @@ export const BadgesView = () => {
             const player = playerNameOf(row) ?? row.pairName;
             const stationRef =
               row.stationName && row.stationName !== player ? ` station=${row.stationName}` : '';
-            if (row.slotLabel == null) {
+            if (row.tooSlow) {
+              logGameState(
+                'too_slow',
+                `WS question.result player=${player}${stationRef} won by ${message.wonBy ?? '?'} ${gameRef}`,
+              );
+            } else if (row.slotLabel == null) {
               logGameState(
                 'wrong',
                 `WS question.result player=${player}${stationRef} no guess ${gameRef}`,
@@ -1445,6 +1548,7 @@ export const BadgesView = () => {
                 cardUid: message.cardUid,
                 slotLabel: message.slotLabel,
                 isCorrect: message.isCorrect,
+                canRetry: message.canRetry,
                 serverTime: message.serverTime,
               },
             }));

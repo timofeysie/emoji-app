@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { ClientSession, Types } from 'mongoose';
 import { MongoService } from './mongo.service';
-import { GameKind, GameState, LeitnerPickReason, LeitnerScope, PlayMode, QuestionMode, SlotLabel } from './domain-types';
+import { FaultResolution, GameKind, GameState, HardwareFaultKind, LeitnerPickReason, PauseReason, LeitnerScope, PlayMode, QuestionMode, REVEAL_SECONDS, SlotLabel } from './domain-types';
 import type { LearningTag } from '../learning/learning-object';
 import { asObjectId } from './models';
 import { shortCardLabel } from '../nfc-card.service';
@@ -9,7 +9,97 @@ import { shortCardLabel } from '../nfc-card.service';
 export type CreateGameInput = {
   title: string;
   createdByUserId: string;
+} & Partial<RoundSettings>;
+
+/** A class game's round flow (docs/hashbrown/creating-games-with-hashbrown-improvements.md, Improvement 3). */
+export type RoundSettings = {
+  /** Rounds open by themselves. Leitner games always do (R1). */
+  autoAdvance: boolean;
+  /** The answer reveal before the next round opens, or the game ends (R9). */
+  revealSeconds: number;
+  /**
+   * The first correct scan wins the round and ends it
+   * (docs/real-time-game/only-one-correct-answer-option.md, D1).
+   */
+  onlyOneCorrect: boolean;
+  /** A wrong scan doesn't use up the badge's answer: it can scan again (D2). */
+  keepTrying: boolean;
 };
+
+/**
+ * A stored game's settings as they apply: missing means off and the default
+ * reveal; Leitner games always advance. `onlyOneCorrect` missing is off too:
+ * only games made after it shipped get it (they store `true`).
+ */
+export function roundSettingsOf(game: {
+  kind?: string | null;
+  autoAdvance?: boolean | null;
+  revealSeconds?: number | null;
+  onlyOneCorrect?: boolean | null;
+  keepTrying?: boolean | null;
+}): RoundSettings {
+  return {
+    autoAdvance: game.kind === 'leitner-solo' || game.autoAdvance === true,
+    revealSeconds: game.revealSeconds ?? REVEAL_SECONDS.default,
+    onlyOneCorrect: game.onlyOneCorrect === true,
+    keepTrying: game.keepTrying === true,
+  };
+}
+
+/** How a game was made when not by hand (`Game.origin`). */
+export type GameOrigin = {
+  kind: 'ai-draft';
+  contentSourceId: string | null;
+  draftId: string;
+  remixedFromGameId: string | null;
+};
+
+/** A class game as Duplicate copies it into a draft. */
+export type GameForDraft = RoundSettings & {
+  id: string;
+  title: string;
+  kind: GameKind;
+  contentSourceId: string | null;
+  questions: Array<{ text: string; options: Array<{ text: string; isCorrect: boolean }> }>;
+};
+
+/**
+ * Whether the game's card group has a card for every slot its questions use
+ * (docs/hashbrown/creating-games-with-hashbrown.md → Options per question).
+ * `groupSlots` is null when no group is attached: nothing to check.
+ */
+export type CardSlotCheck = {
+  groupSlots: SlotLabel[] | null;
+  missing: Array<{ slotLabel: SlotLabel; questionSequences: number[] }>;
+};
+
+/** A guess for a game that isn't being played: paused, or not started or already over. */
+export class GameNotActiveError extends Error {
+  constructor(state: string | null) {
+    super(state === 'paused' ? 'The game is paused.' : `The game is not active (${state ?? 'not found'}).`);
+    this.name = 'GameNotActiveError';
+  }
+}
+
+/** `A–D` for consecutive slots, else `A, C`. */
+function slotRange(slots: SlotLabel[]): string {
+  const codes = slots.map((slot) => slot.charCodeAt(0));
+  const consecutive = codes.every((code, i) => i === 0 || code === codes[i - 1] + 1);
+  return consecutive && slots.length > 2 ? `${slots[0]}–${slots[slots.length - 1]}` : slots.join(', ');
+}
+
+/** "Question 3 uses E, but this card group has A–D." — or null when nothing is missing. */
+export function cardSlotProblem(check: CardSlotCheck): string | null {
+  if (!check.groupSlots || check.missing.length === 0) return null;
+  const uses = check.missing
+    .map(({ slotLabel, questionSequences }) => {
+      const rounds = questionSequences.length === 1 ? `Question ${questionSequences[0]}` : `Questions ${questionSequences.join(', ')}`;
+      return `${rounds} use${questionSequences.length === 1 ? 's' : ''} ${slotLabel}`;
+    })
+    .join('; ');
+  const has = check.groupSlots.length > 0 ? slotRange(check.groupSlots) : 'no cards';
+  return `${uses}, but this card group has ${has}. Attach a group with a card for every slot.`;
+}
 
 /** What a Leitner game was planned from (`Game.leitner`). */
 export type LeitnerPlanRecord = {
@@ -68,6 +158,23 @@ export type SubmitGuessInput = {
   slotLabel?: SlotLabel;
 };
 
+/** What `submitGuess` stored and tells the badge. */
+export type SubmitGuessOutcome = {
+  /** Empty when no `Guess` was stored (unknown card, or a `keepTrying` try). */
+  guessId: string;
+  /** Set when a wrong scan was stored as a `GuessAttempt` (`keepTrying`). */
+  attemptId?: string;
+  answerOptionId: string;
+  slotLabel: string;
+  isCorrect: boolean;
+  cardLabel: string;
+  gameTitle: string;
+  /** This correct scan won the round (`onlyOneCorrect`): close it. */
+  wonRound?: true;
+  /** A wrong scan the badge may follow with another (`keepTrying`). */
+  canRetry?: true;
+};
+
 export type BindStationInput = {
   stationName: string;
   /** Roster; every name becomes one player binding. Empty → `[stationName]`. */
@@ -86,7 +193,7 @@ export type StationRosterChange = {
   skipped: string[];
 };
 
-export type GameSummary = {
+export type GameSummary = RoundSettings & {
   id: string;
   title: string;
   state: GameState;
@@ -114,6 +221,8 @@ export type QuestionDetail = {
   closedAt?: string | null;
   /** Number of Guess docs for this question (any pair). */
   guessCount: number;
+  /** The badge whose correct scan won this round (`onlyOneCorrect`); null otherwise. */
+  wonBy?: string | null;
   answerOptions: AnswerOptionDetail[];
 };
 
@@ -130,12 +239,16 @@ export type QuestionResultPayload = {
   gameId: string;
   questionId: string;
   correctSlotLabel: string;
+  /** The badge whose correct scan won the round (`onlyOneCorrect`); absent otherwise. */
+  wonBy?: string;
   results: Array<{
     pairName: string;
     stationName: string;
     badgeName: string;
     slotLabel: string | null;
     isCorrect: boolean;
+    /** The round was won by another badge and this one never scanned (orange X). */
+    tooSlow?: true;
   }>;
 };
 
@@ -171,19 +284,144 @@ export type GameGuessChartPayload = {
   }>;
 };
 
-export type GameDetail = {
+/** A live hardware problem with a badge bound to a game (docs/hardware/hardware-failures.md 4.2). */
+export type HardwareFault = {
+  kind: HardwareFaultKind;
+  stationName: string;
+  badgeName: string;
+  /** `nfcError`, e.g. "EIO", "no-report". */
+  detail?: string;
+  /** Server ISO time the fault was first seen. */
+  detectedAt: string;
+};
+
+/** A fault as kept on a paused game: it stays listed after the badge recovers. */
+export type PauseFault = HardwareFault & {
+  recoveredAt: string | null;
+  resolvedBy?: FaultResolution;
+  /** With `resolvedBy: 'swap'`: the spare badge the player moved to. */
+  swappedTo?: string;
+};
+
+export type GamePause = {
+  reason: PauseReason;
+  at: string;
+  faults: PauseFault[];
+};
+
+/** A bound badge, as the hardware watch sees it. */
+export type BoundBadge = { stationName: string; badgeName: string; joined: boolean };
+
+/** A game the hardware watch looks after: in the lobby, being played or paused. */
+export type WatchedGame = {
+  gameId: string;
+  state: 'lobby' | 'active' | 'paused';
+  badges: BoundBadge[];
+};
+
+export function hardwareFaultKey(fault: Pick<HardwareFault, 'kind' | 'stationName' | 'badgeName'>): string {
+  return `${fault.kind}|${fault.stationName}|${fault.badgeName}`;
+}
+
+/**
+ * The paused game's stored faults after a new reading: new live faults are
+ * added, stored ones no longer live get `recoveredAt`, and one that comes
+ * back is open again. Null when nothing changed.
+ */
+export function mergePauseFaults(stored: PauseFault[], live: HardwareFault[], now: string): PauseFault[] | null {
+  const liveByKey = new Map(live.map((fault) => [hardwareFaultKey(fault), fault]));
+  let changed = false;
+  const merged = stored.map((fault) => {
+    const key = hardwareFaultKey(fault);
+    const current = liveByKey.get(key);
+    liveByKey.delete(key);
+    if (fault.resolvedBy) return fault;
+    if (current && fault.recoveredAt) {
+      changed = true;
+      return { ...fault, detail: current.detail, recoveredAt: null };
+    }
+    if (current && current.detail !== fault.detail) {
+      changed = true;
+      return { ...fault, detail: current.detail };
+    }
+    if (!current && !fault.recoveredAt) {
+      changed = true;
+      return { ...fault, recoveredAt: now };
+    }
+    return fault;
+  });
+  for (const fault of liveByKey.values()) {
+    changed = true;
+    merged.push({ ...fault, recoveredAt: null });
+  }
+  return changed ? merged : null;
+}
+
+const WATCHED_GAME_STATES = ['lobby', 'active', 'paused'] as const;
+
+type StoredPause = {
+  reason: string;
+  at: Date;
+  faults?: Array<{
+    kind: string;
+    stationName: string;
+    badgeName: string;
+    detail?: string | null;
+    detectedAt: Date;
+    recoveredAt?: Date | null;
+    resolvedBy?: string | null;
+    swappedTo?: string | null;
+  }>;
+} | null | undefined;
+
+function pauseFromStored(pause: StoredPause): GamePause | null {
+  if (!pause) return null;
+  return {
+    reason: pause.reason as PauseReason,
+    at: pause.at.toISOString(),
+    faults: (pause.faults ?? []).map((fault) => ({
+      kind: fault.kind as HardwareFaultKind,
+      stationName: fault.stationName,
+      badgeName: fault.badgeName,
+      ...(fault.detail ? { detail: fault.detail } : {}),
+      detectedAt: fault.detectedAt.toISOString(),
+      recoveredAt: fault.recoveredAt ? fault.recoveredAt.toISOString() : null,
+      ...(fault.resolvedBy ? { resolvedBy: fault.resolvedBy as FaultResolution } : {}),
+      ...(fault.swappedTo ? { swappedTo: fault.swappedTo } : {}),
+    })),
+  };
+}
+
+function pauseFaultToStored(fault: PauseFault) {
+  return {
+    kind: fault.kind,
+    stationName: fault.stationName,
+    badgeName: fault.badgeName,
+    ...(fault.detail ? { detail: fault.detail } : {}),
+    detectedAt: new Date(fault.detectedAt),
+    recoveredAt: fault.recoveredAt ? new Date(fault.recoveredAt) : null,
+    ...(fault.resolvedBy ? { resolvedBy: fault.resolvedBy } : {}),
+    ...(fault.swappedTo ? { swappedTo: fault.swappedTo } : {}),
+  };
+}
+
+export type GameDetail = RoundSettings & {
   id: string;
   title: string;
   state: GameState;
   kind: GameKind;
   /** Leitner games only: the student and what was planned. */
   leitner: { playerId: string; book: string; chapter: string; scope: LeitnerScope } | null;
+  /** Made from a draft; `remixedFromTitle` credits a duplicated game by title only (G12). */
+  origin: (GameOrigin & { remixedFromTitle: string | null }) | null;
   /** Leitner games: why the last export failed (a completed one still stored is pending export). */
   exportError: string | null;
   exportAttemptedAt: string | null;
   createdAt: string;
   startedAt: string | null;
   endedAt: string | null;
+  /** Why the game is paused; null unless `paused` (hardware-failures.md 4.3). */
+  pause: GamePause | null;
   questions: QuestionDetail[];
   boundPairs: BoundPairSummary[];
 };
@@ -217,6 +455,8 @@ export type GameExportData = {
   endedAt: string | null;
   questions: GameExportQuestion[];
   guesses: GameExportGuess[];
+  /** Wrong scans in `keepTrying` games (`GuessAttempt`), same shape as guesses (D8). */
+  attempts: GameExportGuess[];
 };
 
 /** Player state inside a station snapshot; guess fields describe the open question. */
@@ -244,6 +484,8 @@ export type PairBindingSnapshot = {
   readyForNextQuestion: boolean | null;
   openQuestionId: string | null;
   roundsComplete: boolean;
+  /** Why the game is paused (so a reconnecting Zero can show it); null unless `paused`. */
+  pauseReason: PauseReason | null;
   players: PlayerSnapshot[];
 };
 
@@ -265,6 +507,63 @@ function stationOf(row: { pairName?: string | null; stationName?: string | null 
 /** Bindings owned by a station, including legacy rows keyed only by `pairName`. */
 function stationFilter(stationName: string): Record<string, unknown> {
   return { $or: [{ stationName }, { stationName: null, pairName: stationName }] };
+}
+
+function toBoundBadge(binding: { pairName: string; stationName?: string | null; joined?: boolean | null }): BoundBadge {
+  return { stationName: stationOf(binding), badgeName: binding.pairName, joined: binding.joined === true };
+}
+
+/** Thrown when a badge isn't bound to the game; controllers map it to 404. */
+export class BadgeNotInGameError extends Error {}
+
+/** Thrown when a swapped player already answered this round on the old badge. */
+export class AlreadyAnsweredError extends Error {}
+
+/** A scan for a round another badge already won (`onlyOneCorrect`, D3). Controllers map it to 409 `round_won`. */
+export class RoundAlreadyWonError extends Error {
+  constructor(readonly wonBy: string | null) {
+    super(wonBy ? `Badge '${wonBy}' already won this round.` : 'This round has already been won.');
+  }
+}
+
+/** A scan for a round that is not open (closed, or never opened). Controllers map it to 409 `round_closed`. */
+export class QuestionNotOpenError extends Error {
+  constructor() {
+    super('Question is not open for submissions.');
+  }
+}
+
+/** Mongo aborted the transaction because of a concurrent write (WriteConflict): safe to run again. */
+function isTransientTransactionError(error: unknown): boolean {
+  const e = error as { errorLabels?: string[]; hasErrorLabel?: (label: string) => boolean; code?: number } | null;
+  if (!e) return false;
+  if (typeof e.hasErrorLabel === 'function' && e.hasErrorLabel('TransientTransactionError')) return true;
+  return (e.errorLabels ?? []).includes('TransientTransactionError') || e.code === 112;
+}
+
+type AliasBinding = { pairName: string; stationName?: string | null; replacesBadgeNames?: string[] | null };
+
+/**
+ * After a badge swap the spare's binding lists the badges it replaced: their
+ * guesses count as the spare's, and a replaced badge still bound (e.g. put
+ * back by a roster sync) is not a second player.
+ */
+function withBadgeAliases<B extends AliasBinding, G extends { pairName?: string | null; stationName?: string | null }>(
+  bindings: B[],
+  guesses: G[],
+): { bindings: B[]; guesses: G[] } {
+  const current = new Map<string, B>();
+  for (const binding of bindings) {
+    for (const replaced of binding.replacesBadgeNames ?? []) current.set(replaced, binding);
+  }
+  if (current.size === 0) return { bindings, guesses };
+  return {
+    bindings: bindings.filter((binding) => !current.has(binding.pairName)),
+    guesses: guesses.map((guess) => {
+      const binding = guess.pairName ? current.get(guess.pairName) : undefined;
+      return binding ? { ...guess, pairName: binding.pairName, stationName: stationOf(binding) } : guess;
+    }),
+  };
 }
 
 /**
@@ -314,6 +613,11 @@ export class GameDataRepository {
       title: input.title,
       createdByUserId: asObjectId(input.createdByUserId),
       state: 'draft',
+      ...(input.autoAdvance !== undefined ? { autoAdvance: input.autoAdvance } : {}),
+      ...(input.revealSeconds !== undefined ? { revealSeconds: input.revealSeconds } : {}),
+      // New games get "only one correct" unless asked otherwise (D1).
+      onlyOneCorrect: input.onlyOneCorrect ?? true,
+      ...(input.keepTrying !== undefined ? { keepTrying: input.keepTrying } : {}),
     });
     return created._id.toString();
   }
@@ -346,6 +650,110 @@ export class GameDataRepository {
       throw error;
     }
     return gameId;
+  }
+
+  /**
+   * A class game and all its questions, created together from an accepted
+   * draft. If a question fails, the game is deleted again.
+   */
+  async createGameWithQuestions(input: {
+    title: string;
+    createdByUserId: string;
+    origin: GameOrigin;
+    questions: Array<Omit<CreateQuestionInput, 'gameId' | 'createdByUserId' | 'learning'>>;
+  } & RoundSettings): Promise<string> {
+    const { Game } = this.mongoService.getModels();
+    const created = await Game.create({
+      title: input.title,
+      createdByUserId: asObjectId(input.createdByUserId),
+      state: 'draft',
+      kind: 'class',
+      autoAdvance: input.autoAdvance,
+      revealSeconds: input.revealSeconds,
+      onlyOneCorrect: input.onlyOneCorrect,
+      keepTrying: input.keepTrying,
+      origin: {
+        kind: input.origin.kind,
+        contentSourceId: input.origin.contentSourceId ? asObjectId(input.origin.contentSourceId) : null,
+        draftId: asObjectId(input.origin.draftId),
+        remixedFromGameId: input.origin.remixedFromGameId ? asObjectId(input.origin.remixedFromGameId) : null,
+      },
+    });
+    const gameId = created._id.toString();
+    try {
+      for (const question of input.questions) {
+        await this.createQuestionWithOptions({ ...question, gameId, createdByUserId: input.createdByUserId });
+      }
+    } catch (error) {
+      await this.deleteGame(gameId);
+      throw error;
+    }
+    return gameId;
+  }
+
+  /**
+   * Changes a game's round settings (Improvement 3, R6). The controller
+   * refuses an active game, and `autoAdvance`, `onlyOneCorrect` and
+   * `keepTrying` on a Leitner game.
+   * @returns false when there is no such game
+   */
+  async updateRoundSettings(gameId: string, settings: Partial<RoundSettings>): Promise<boolean> {
+    const { Game } = this.mongoService.getModels();
+    const result = await Game.updateOne({ _id: asObjectId(gameId) }, { $set: settings }, { runValidators: true });
+    return result.matchedCount > 0;
+  }
+
+  /** The game's questions and options in play order, for Duplicate. Archived rounds are left out. */
+  async getGameForDraft(gameId: string): Promise<GameForDraft | null> {
+    const { Game, Question, AnswerOption } = this.mongoService.getModels();
+    const game = await Game.findById(asObjectId(gameId)).lean();
+    if (!game) return null;
+    const questions = await Question.find({ gameId: game._id, state: { $ne: 'archived' } })
+      .sort({ sequence: 1 })
+      .lean();
+    const options = await AnswerOption.find({ questionId: { $in: questions.map((q) => q._id) } })
+      .sort({ sequence: 1 })
+      .lean();
+    return {
+      id: (game._id as Types.ObjectId).toString(),
+      title: game.title,
+      kind: (game.kind ?? 'class') as GameKind,
+      ...roundSettingsOf(game),
+      contentSourceId: game.origin?.contentSourceId ? (game.origin.contentSourceId as Types.ObjectId).toString() : null,
+      questions: questions.map((question) => ({
+        text: question.text,
+        options: options
+          .filter((option) => (option.questionId as Types.ObjectId).equals(question._id as Types.ObjectId))
+          .map((option) => ({ text: option.text, isCorrect: option.isCorrect })),
+      })),
+    };
+  }
+
+  async getCardSlotCheck(gameId: string): Promise<CardSlotCheck> {
+    const { GameNfcCardGroupAssignment, NfcCard, Question, AnswerOption } = this.mongoService.getModels();
+    const gid = asObjectId(gameId);
+    const assignment = await GameNfcCardGroupAssignment.findOne({ gameId: gid, status: 'active' }).lean();
+    if (!assignment) return { groupSlots: null, missing: [] };
+    const cards = await NfcCard.find({ groupId: assignment.groupId, status: 'active' }, { slotLabel: 1 }).lean();
+    const groupSlots = [...new Set(cards.map((card) => card.slotLabel as SlotLabel))].sort();
+    const questions = await Question.find({ gameId: gid, state: { $ne: 'archived' } }, { sequence: 1 }).lean();
+    const sequenceOf = new Map(questions.map((q) => [(q._id as Types.ObjectId).toString(), q.sequence]));
+    const options = await AnswerOption.find(
+      { questionId: { $in: questions.map((q) => q._id) } },
+      { questionId: 1, slotLabel: 1 },
+    ).lean();
+    const missingBySlot = new Map<SlotLabel, Set<number>>();
+    for (const option of options) {
+      const slot = option.slotLabel as SlotLabel;
+      if (groupSlots.includes(slot)) continue;
+      const sequence = sequenceOf.get((option.questionId as Types.ObjectId).toString());
+      if (sequence === undefined) continue;
+      missingBySlot.set(slot, (missingBySlot.get(slot) ?? new Set()).add(sequence));
+    }
+    const missing = [...missingBySlot]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([slotLabel, sequences]) => ({ slotLabel, questionSequences: [...sequences].sort((a, b) => a - b) }));
+    return { groupSlots, missing };
   }
 
   /** Every `leitner-solo` game still stored for this student, oldest first. */
@@ -388,6 +796,7 @@ export class GameDataRepository {
     await models.AnswerOption.deleteMany({ questionId: { $in: questionIds } });
     await Promise.all([
       models.Guess.deleteMany({ gameId: gid }),
+      models.GuessAttempt.deleteMany({ gameId: gid }),
       models.Question.deleteMany({ gameId: gid }),
       models.GameParticipant.deleteMany({ gameId: gid }),
       models.GameNfcCardGroupAssignment.deleteMany({ gameId: gid }),
@@ -484,7 +893,7 @@ export class GameDataRepository {
   /**
    * Open the lowest-sequence round not yet played in this run (`draft`, or
    * `closed` with no `closedAt` after a replay reset), if none is open. The
-   * Leitner flow's auto-advance (learning/leitner-flow.service.ts).
+   * round flow's auto-advance (games/round-flow.service.ts).
    */
   async openNextUnplayedQuestion(gameId: string): Promise<string | null> {
     const { Question } = this.mongoService.getModels();
@@ -653,17 +1062,30 @@ export class GameDataRepository {
     return { groupId: assignment.groupId.toString(), name: group.name, cardCount };
   }
 
-  async submitGuess(
-    input: SubmitGuessInput,
-  ): Promise<{
-    guessId: string;
-    answerOptionId: string;
-    slotLabel: string;
-    isCorrect: boolean;
-    cardLabel: string;
-    gameTitle: string;
-  }> {
-    const { Question, AnswerOption, Guess, GameNfcCardGroupAssignment, NfcCard, Game, PairBinding } =
+  /**
+   * Store one scan as the badge's answer for the open round.
+   *
+   * Round options (docs/real-time-game/only-one-correct-answer-option.md):
+   * - `onlyOneCorrect`: the first correct scan claims `Question.wonBy` in the
+   *   same transaction (`wonRound: true`); any later scan is refused with
+   *   `RoundAlreadyWonError` (D3).
+   * - `keepTrying`: a wrong scan is stored as a `GuessAttempt`, not a `Guess`,
+   *   so the badge can scan again (`canRetry: true`, D2).
+   *
+   * Two winning scans at once make Mongo abort one transaction with a write
+   * conflict; it runs once more and then finds the round won.
+   */
+  async submitGuess(input: SubmitGuessInput): Promise<SubmitGuessOutcome> {
+    try {
+      return await this.submitGuessOnce(input);
+    } catch (error) {
+      if (!isTransientTransactionError(error)) throw error;
+      return this.submitGuessOnce(input);
+    }
+  }
+
+  private async submitGuessOnce(input: SubmitGuessInput): Promise<SubmitGuessOutcome> {
+    const { Question, AnswerOption, Guess, GuessAttempt, GameNfcCardGroupAssignment, NfcCard, Game, PairBinding } =
       this.mongoService.getModels();
     const player = input.badgeName ?? input.pairName;
     const stationName = input.pairName ?? input.badgeName;
@@ -671,6 +1093,13 @@ export class GameDataRepository {
     return this.withOptionalTransaction(async (session) => {
       const game = await Game.findById(asObjectId(input.gameId), undefined, { session }).lean();
       const gameTitle = game?.title ?? '';
+      // A paused game ignores taps; old badge firmware still sends them (hardware-failures.md, 4.4).
+      if (game?.state !== 'active') {
+        throw new GameNotActiveError(game?.state ?? null);
+      }
+      const { onlyOneCorrect, keepTrying } = roundSettingsOf(game);
+      // A wrong scan the badge may follow with another one (D2).
+      const retry = keepTrying && player ? ({ canRetry: true } as const) : {};
 
       if (input.badgeName && input.pairName && input.badgeName !== input.pairName) {
         const binding = await PairBinding.findOne(
@@ -695,7 +1124,11 @@ export class GameDataRepository {
         { session },
       ).lean();
       if (!question || question.state !== 'open') {
-        throw new Error('Question is not open for submissions.');
+        throw new QuestionNotOpenError();
+      }
+      // Won but not closed yet: the round is over for every other badge (D3).
+      if (question.wonBy) {
+        throw new RoundAlreadyWonError(question.wonBy.pairName ?? null);
       }
 
       const assignment = await GameNfcCardGroupAssignment.findOne(
@@ -729,6 +1162,7 @@ export class GameDataRepository {
               isCorrect: false,
               cardLabel: shortCardLabel(undefined, input.slotLabel ?? '?'),
               gameTitle,
+              ...retry,
             };
           }
           resolvedSlotLabel = wrongOption.slotLabel as SlotLabel;
@@ -750,6 +1184,7 @@ export class GameDataRepository {
           isCorrect: false,
           cardLabel: shortCardLabel(undefined, '?'),
           gameTitle,
+          ...retry,
         };
       }
 
@@ -769,6 +1204,58 @@ export class GameDataRepository {
           isCorrect: false,
           cardLabel: shortCardLabel(cardDisplayName, resolvedSlotLabel),
           gameTitle,
+          ...retry,
+        };
+      }
+
+      // A swapped player who answered this round on the broken badge has answered.
+      if (player) {
+        const binding = await PairBinding.findOne(
+          { gameId: asObjectId(input.gameId), pairName: player },
+          { replacesBadgeNames: 1 },
+          { session },
+        ).lean();
+        const replaced = binding?.replacesBadgeNames ?? [];
+        if (
+          replaced.length > 0 &&
+          (await Guess.exists({
+            gameId: asObjectId(input.gameId),
+            questionId: asObjectId(input.questionId),
+            pairName: { $in: replaced },
+          }).session(session ?? null))
+        ) {
+          throw new AlreadyAnsweredError('This player already answered this round on their previous badge.');
+        }
+      }
+
+      const isCorrect = Boolean(answerOption.isCorrect);
+      const cardLabel = shortCardLabel(cardDisplayName, resolvedSlotLabel);
+
+      // Keep trying: a wrong scan is a try, not the badge's answer (D2).
+      if (!isCorrect && keepTrying && player) {
+        const attempt = await GuessAttempt.create(
+          [
+            {
+              gameId: asObjectId(input.gameId),
+              questionId: asObjectId(input.questionId),
+              pairName: player,
+              ...(stationName ? { stationName } : {}),
+              ...(input.badgeName ? { badgeName: input.badgeName } : {}),
+              cardUid: input.cardUid,
+              slotLabel: resolvedSlotLabel,
+            },
+          ],
+          { session },
+        );
+        return {
+          guessId: '',
+          attemptId: attempt[0]._id.toString(),
+          answerOptionId: answerOption._id.toString(),
+          slotLabel: resolvedSlotLabel,
+          isCorrect: false,
+          cardLabel,
+          gameTitle,
+          canRetry: true,
         };
       }
 
@@ -790,13 +1277,30 @@ export class GameDataRepository {
         { session },
       );
 
+      // Only one correct: claim the round. A concurrent winner makes this
+      // match nothing (or conflict); the transaction then rolls the guess back.
+      let wonRound = false;
+      if (isCorrect && onlyOneCorrect) {
+        const claimed = await Question.updateOne(
+          { _id: question._id, state: 'open', wonBy: { $exists: false } },
+          { $set: { wonBy: { pairName: player ?? stationName ?? '', guessId: guess[0]._id, at: new Date() } } },
+          { session },
+        );
+        if (claimed.modifiedCount === 0) {
+          const now = await Question.findOne({ _id: question._id }, { wonBy: 1 }, { session }).lean();
+          throw new RoundAlreadyWonError(now?.wonBy?.pairName ?? null);
+        }
+        wonRound = true;
+      }
+
       return {
         guessId: guess[0]._id.toString(),
         answerOptionId: answerOption._id.toString(),
         slotLabel: resolvedSlotLabel,
-        isCorrect: Boolean(answerOption.isCorrect),
-        cardLabel: shortCardLabel(cardDisplayName, resolvedSlotLabel),
+        isCorrect,
+        cardLabel,
         gameTitle,
+        ...(wonRound ? { wonRound: true as const } : {}),
       };
     });
   }
@@ -891,7 +1395,14 @@ export class GameDataRepository {
     };
   }
 
-  async setGameState(input: { gameId: string; state: GameState }): Promise<{ gameId: string; state: GameState }> {
+  async setGameState(
+    input: {
+      gameId: string;
+      state: GameState;
+      /** Only with `paused`: why. Missing means the referee paused it. */
+      pause?: { reason: PauseReason; faults: HardwareFault[] };
+    },
+  ): Promise<{ gameId: string; state: GameState; previousState: GameState }> {
     const { Game } = this.mongoService.getModels();
     const game = await Game.findById(asObjectId(input.gameId)).lean();
     if (!game) {
@@ -903,7 +1414,8 @@ export class GameDataRepository {
       ready:     ['lobby'],
       lobby:     ['active', 'cancelled'],
       active:    ['paused', 'completed', 'cancelled'],
-      paused:    ['active', 'cancelled'],
+      // End Game from the hardware problem dialog scores and exports like from `active`.
+      paused:    ['active', 'completed', 'cancelled'],
       completed: ['ready'],
       cancelled: ['ready'],
     };
@@ -919,17 +1431,17 @@ export class GameDataRepository {
     }
 
     if (input.state === 'ready' && (currentState === 'completed' || currentState === 'cancelled')) {
-      const { Question, PairBinding, Guess } = this.mongoService.getModels();
+      const { Question, PairBinding, Guess, GuessAttempt } = this.mongoService.getModels();
       const gid = asObjectId(input.gameId);
 
       await Game.updateOne(
         { _id: gid },
-        { $set: { state: 'ready' }, $unset: { startedAt: '', endedAt: '' } },
+        { $set: { state: 'ready', pause: null }, $unset: { startedAt: '', endedAt: '' } },
       );
 
       await Question.updateMany(
         { gameId: gid },
-        { $set: { state: 'closed' }, $unset: { openedAt: '', closedAt: '' } },
+        { $set: { state: 'closed' }, $unset: { openedAt: '', closedAt: '', wonBy: '' } },
       );
 
       // Each run starts unbound; the referee binds the live stations again.
@@ -937,23 +1449,38 @@ export class GameDataRepository {
 
       // Clear prior-run guesses so uniq_guess_per_pair does not block replay.
       await Guess.deleteMany({ gameId: gid });
+      await GuessAttempt.deleteMany({ gameId: gid });
 
-      return { gameId: input.gameId, state: input.state };
+      return { gameId: input.gameId, state: input.state, previousState: currentState };
     }
 
+    // Resume keeps the run's startedAt: guesses and scores are scoped to it.
     const timestampFields: Partial<Record<GameState, string>> = {
-      active: 'startedAt',
+      ...(currentState === 'paused' ? {} : { active: 'startedAt' }),
       completed: 'endedAt',
       cancelled: 'endedAt',
     };
     const timestampField = timestampFields[input.state];
 
+    const now = new Date();
+    // The pause reason lives only while paused; Resume and End clear it.
+    const pause =
+      input.state === 'paused'
+        ? {
+            reason: input.pause?.reason ?? 'referee',
+            at: now,
+            faults: (input.pause?.faults ?? []).map((fault) =>
+              pauseFaultToStored({ ...fault, recoveredAt: null }),
+            ),
+          }
+        : null;
+
     await Game.updateOne(
       { _id: asObjectId(input.gameId) },
-      { $set: { state: input.state, ...(timestampField ? { [timestampField]: new Date() } : {}) } },
+      { $set: { state: input.state, pause, ...(timestampField ? { [timestampField]: now } : {}) } },
     );
 
-    return { gameId: input.gameId, state: input.state };
+    return { gameId: input.gameId, state: input.state, previousState: currentState };
   }
 
   /**
@@ -984,6 +1511,8 @@ export class GameDataRepository {
               updatedAt: new Date(),
               ...(input.controllerId ? { controllerId: input.controllerId } : {}),
             },
+            // A swap in an earlier game doesn't carry over.
+            $unset: { replacesBadgeNames: '' },
             $setOnInsert: { pairName: badgeName },
           },
           { upsert: true },
@@ -1056,6 +1585,8 @@ export class GameDataRepository {
                 updatedAt: new Date(),
                 ...(controllerId ? { controllerId } : {}),
               },
+              // A swap in an earlier game doesn't carry over.
+              $unset: { replacesBadgeNames: '' },
               $setOnInsert: { pairName: badgeName },
             },
             { upsert: true },
@@ -1112,12 +1643,17 @@ export class GameDataRepository {
     let state: GameState | null = null;
     let openQuestionId: string | null = null;
     let roundsComplete = false;
+    let pauseReason: PauseReason | null = null;
     const guessByPlayer = new Map<string, { slotLabel: string | null; isCorrect: boolean }>();
 
     if (gameId) {
       const game = await Game.findById(primary.gameId).lean();
       if (game) {
         state = game.state as GameState;
+        if (state === 'paused') {
+          // Games paused before hardware alerts have no `pause`: a referee pause.
+          pauseReason = (game.pause?.reason as PauseReason | undefined) ?? 'referee';
+        }
         const openQuestion = await Question.findOne({ gameId: primary.gameId, state: 'open' }).lean();
         openQuestionId = openQuestion ? (openQuestion._id as Types.ObjectId).toString() : null;
         if (openQuestion) {
@@ -1137,7 +1673,7 @@ export class GameDataRepository {
             });
           }
         }
-        if (state === 'active' && !openQuestion) {
+        if ((state === 'active' || state === 'paused') && !openQuestion) {
           const playableQuestions = await Question.find({
             gameId: primary.gameId,
             state: { $ne: 'archived' },
@@ -1162,6 +1698,7 @@ export class GameDataRepository {
       readyForNextQuestion: readiness.length === 1 ? readiness[0] : null,
       openQuestionId,
       roundsComplete,
+      pauseReason,
       players: players.map((p) => {
         const guess = guessByPlayer.get(p.pairName);
         return {
@@ -1234,6 +1771,172 @@ export class GameDataRepository {
     );
   }
 
+  /** Games in the lobby, being played or paused, with their bound badges (hardware watch). */
+  async listWatchedGames(): Promise<WatchedGame[]> {
+    const { Game, PairBinding } = this.mongoService.getModels();
+    const games = await Game.find({ state: { $in: [...WATCHED_GAME_STATES] } }, { state: 1 }).lean();
+    if (games.length === 0) return [];
+    const bindings = await PairBinding.find(
+      { gameId: { $in: games.map((game) => game._id) } },
+      { gameId: 1, pairName: 1, stationName: 1, joined: 1 },
+    ).lean();
+    return games.map((game) => {
+      const gameId = String(game._id);
+      return {
+        gameId,
+        state: game.state as WatchedGame['state'],
+        badges: bindings.filter((binding) => String(binding.gameId) === gameId).map(toBoundBadge),
+      };
+    });
+  }
+
+  /** One game's state and bound badges, whatever its state; null when it doesn't exist. */
+  async getWatchedGame(gameId: string): Promise<{ gameId: string; state: GameState; badges: BoundBadge[] } | null> {
+    const { Game } = this.mongoService.getModels();
+    const game = await Game.findById(asObjectId(gameId), { state: 1 }).lean();
+    if (!game) return null;
+    return { gameId, state: game.state as GameState, badges: await this.getBoundBadges(gameId) };
+  }
+
+  /** Badges bound to one game, with their station. */
+  async getBoundBadges(gameId: string): Promise<BoundBadge[]> {
+    const { PairBinding } = this.mongoService.getModels();
+    const bindings = await PairBinding.find(
+      { gameId: asObjectId(gameId) },
+      { pairName: 1, stationName: 1, joined: 1 },
+    ).lean();
+    return bindings.map(toBoundBadge);
+  }
+
+  /**
+   * Where each badge is bound: its game, that game's state and whether it
+   * joined. Badges bound to no game are left out (spare-badge check).
+   */
+  async getBadgeGameBindings(
+    badgeNames: string[],
+  ): Promise<Map<string, { gameId: string; gameState: GameState | null; joined: boolean }>> {
+    const { PairBinding, Game } = this.mongoService.getModels();
+    const result = new Map<string, { gameId: string; gameState: GameState | null; joined: boolean }>();
+    if (badgeNames.length === 0) return result;
+    const bindings = await PairBinding.find(
+      { pairName: { $in: badgeNames }, gameId: { $ne: null } },
+      { pairName: 1, gameId: 1, joined: 1 },
+    ).lean();
+    const gameIds = [...new Set(bindings.map((binding) => String(binding.gameId)))];
+    const games = gameIds.length
+      ? await Game.find({ _id: { $in: gameIds.map((id) => asObjectId(id)) } }, { state: 1 }).lean()
+      : [];
+    const stateById = new Map(games.map((game) => [String(game._id), game.state as GameState]));
+    for (const binding of bindings) {
+      const gameId = String(binding.gameId);
+      result.set(binding.pairName, {
+        gameId,
+        gameState: stateById.get(gameId) ?? null,
+        joined: binding.joined === true,
+      });
+    }
+    return result;
+  }
+
+  /**
+   * Move a player from a broken badge to a spare (hardware-failures.md 4.6):
+   * the spare takes the broken badge's place (joined, readiness, and its
+   * guesses through `replacesBadgeNames`), and the broken badge leaves the
+   * game so its faults no longer count. The caller checks the spare first
+   * and moves the player binding.
+   */
+  async swapBadge(input: {
+    gameId: string;
+    fromBadgeName: string;
+    toBadgeName: string;
+    toStationName: string;
+  }): Promise<{ fromStationName: string }> {
+    const { PairBinding } = this.mongoService.getModels();
+    const gid = asObjectId(input.gameId);
+    return this.withOptionalTransaction(async (session) => {
+      const from = await PairBinding.findOne({ gameId: gid, pairName: input.fromBadgeName }, undefined, { session }).lean();
+      if (!from) {
+        throw new BadgeNotInGameError(`Badge '${input.fromBadgeName}' is not bound to this game.`);
+      }
+      const replaces = [
+        ...new Set([...(from.replacesBadgeNames ?? []), input.fromBadgeName]),
+      ].filter((name) => name !== input.toBadgeName);
+      await PairBinding.updateOne(
+        { pairName: input.toBadgeName },
+        {
+          $set: {
+            stationName: input.toStationName,
+            gameId: gid,
+            joined: from.joined === true,
+            readyForNextQuestion: from.readyForNextQuestion ?? null,
+            replacesBadgeNames: replaces,
+            updatedAt: new Date(),
+          },
+          $setOnInsert: { pairName: input.toBadgeName },
+        },
+        { upsert: true, session },
+      );
+      await PairBinding.deleteOne({ _id: from._id }, { session });
+      return { fromStationName: stationOf(from) };
+    });
+  }
+
+  /** Remove one badge (its player) from a game; its guesses stay (hardware-failures.md 5.2). */
+  async removeBadge(gameId: string, badgeName: string): Promise<{ stationName: string } | null> {
+    const { PairBinding } = this.mongoService.getModels();
+    const binding = await PairBinding.findOne({ gameId: asObjectId(gameId), pairName: badgeName }).lean();
+    if (!binding) return null;
+    await PairBinding.deleteOne({ _id: binding._id });
+    return { stationName: stationOf(binding) };
+  }
+
+  /** Mark a paused game's open faults on this badge as dealt with (swap or removal). */
+  async resolvePauseFaults(
+    gameId: string,
+    badgeName: string,
+    resolvedBy: FaultResolution,
+    swappedTo?: string,
+  ): Promise<GamePause | null> {
+    const { Game } = this.mongoService.getModels();
+    const game = await Game.findById(asObjectId(gameId), { state: 1, pause: 1 }).lean();
+    const pause = game?.state === 'paused' ? pauseFromStored(game.pause as StoredPause) : null;
+    if (!game || !pause) return null;
+    const faults = pause.faults.map((fault) =>
+      fault.badgeName === badgeName && !fault.resolvedBy
+        ? { ...fault, resolvedBy, ...(swappedTo ? { swappedTo } : {}) }
+        : fault,
+    );
+    await Game.updateOne(
+      { _id: game._id, state: 'paused' },
+      { $set: { 'pause.faults': faults.map(pauseFaultToStored) } },
+    );
+    return { ...pause, faults };
+  }
+
+  /**
+   * A paused game's stored faults after a new live reading (see
+   * `mergePauseFaults`). Returns the stored pause, or null when the game is
+   * not paused. Never resumes the game.
+   */
+  async updatePauseFaults(gameId: string, live: HardwareFault[], now = new Date()): Promise<GamePause | null> {
+    const { Game } = this.mongoService.getModels();
+    const game = await Game.findById(asObjectId(gameId), { state: 1, pause: 1 }).lean();
+    if (!game || game.state !== 'paused') return null;
+    const pause = pauseFromStored(game.pause as StoredPause) ?? {
+      reason: 'referee' as const,
+      at: now.toISOString(),
+      faults: [],
+    };
+    const merged = mergePauseFaults(pause.faults, live, now.toISOString());
+    if (!merged) return pause;
+    const next = { ...pause, faults: merged };
+    await Game.updateOne(
+      { _id: game._id, state: 'paused' },
+      { $set: { pause: { reason: next.reason, at: new Date(next.at), faults: merged.map(pauseFaultToStored) } } },
+    );
+    return next;
+  }
+
   /** Player keys (badge names) bound to the game. */
   async getBindingsByGameId(gameId: string): Promise<string[]> {
     const { PairBinding } = this.mongoService.getModels();
@@ -1271,10 +1974,11 @@ export class GameDataRepository {
     questionId: string,
   ): Promise<{ joined: string[]; answered: string[]; notJoined: string[] }> {
     const { PairBinding, Guess } = this.mongoService.getModels();
-    const [bindings, guesses] = await Promise.all([
-      PairBinding.find({ gameId: asObjectId(gameId) }, { pairName: 1, joined: 1 }).lean(),
+    const [allBindings, allGuesses] = await Promise.all([
+      PairBinding.find({ gameId: asObjectId(gameId) }, { pairName: 1, joined: 1, replacesBadgeNames: 1 }).lean(),
       Guess.find({ gameId: asObjectId(gameId), questionId: asObjectId(questionId) }, { pairName: 1 }).lean(),
     ]);
+    const { bindings, guesses } = withBadgeAliases(allBindings, allGuesses);
     return {
       joined: bindings.filter((b) => b.joined === true).map((b) => b.pairName),
       answered: [...new Set(guesses.map((g) => g.pairName).filter((name): name is string => Boolean(name)))],
@@ -1289,22 +1993,27 @@ export class GameDataRepository {
    */
   async haveAllJoinedPlayersGuessed(gameId: string, questionId: string): Promise<boolean> {
     const { PairBinding, Guess } = this.mongoService.getModels();
-    const bindings = await PairBinding.find(
+    const joined = await PairBinding.find(
       { gameId: asObjectId(gameId), joined: true },
-      { pairName: 1 },
+      { pairName: 1, replacesBadgeNames: 1 },
     ).lean();
-    if (bindings.length === 0) {
+    if (joined.length === 0) {
       return false;
     }
 
-    const guesses = await Guess.find(
-      {
-        gameId: asObjectId(gameId),
-        questionId: asObjectId(questionId),
-        pairName: { $in: bindings.map((b) => b.pairName) },
-      },
-      { pairName: 1 },
-    ).lean();
+    const aliased = withBadgeAliases(
+      joined,
+      await Guess.find(
+        {
+          gameId: asObjectId(gameId),
+          questionId: asObjectId(questionId),
+          pairName: { $in: joined.flatMap((b) => [b.pairName, ...(b.replacesBadgeNames ?? [])]) },
+        },
+        { pairName: 1 },
+      ).lean(),
+    );
+    const bindings = aliased.bindings;
+    const guesses = aliased.guesses;
 
     const guessedPairs = new Set(
       guesses.map((g) => g.pairName).filter((name): name is string => Boolean(name)),
@@ -1314,11 +2023,16 @@ export class GameDataRepository {
 
   /**
    * Build per-player correct/wrong outcomes for a closed question.
-   * Includes every joined player plus any player that guessed;
+   * Includes every joined player plus any player that guessed or tried;
    * `slotLabel: null` means a joined player didn't answer.
+   *
+   * docs/real-time-game/only-one-correct-answer-option.md:
+   * - a badge with only wrong tries (`keepTrying`) shows its last try, wrong (D2)
+   * - when the round was won (`Question.wonBy`), a badge that never scanned is
+   *   `tooSlow` (orange X); a badge that tried stays wrong (D6)
    */
   async computeQuestionResult(gameId: string, questionId: string): Promise<QuestionResultPayload> {
-    const { AnswerOption, Guess, PairBinding } = this.mongoService.getModels();
+    const { AnswerOption, Guess, GuessAttempt, PairBinding, Question } = this.mongoService.getModels();
 
     const correct = await AnswerOption.findOne({
       questionId: asObjectId(questionId),
@@ -1328,31 +2042,49 @@ export class GameDataRepository {
       throw new Error('No correct answer option for question.');
     }
 
-    const guesses = await Guess.find({
-      gameId: asObjectId(gameId),
-      questionId: asObjectId(questionId),
-    }).lean();
+    const [bindings, allGuesses, allAttempts, question] = await Promise.all([
+      PairBinding.find(
+        { gameId: asObjectId(gameId) },
+        { pairName: 1, stationName: 1, joined: 1, replacesBadgeNames: 1 },
+      ).lean(),
+      Guess.find({ gameId: asObjectId(gameId), questionId: asObjectId(questionId) }).lean(),
+      GuessAttempt.find({ gameId: asObjectId(gameId), questionId: asObjectId(questionId) }).lean(),
+      Question.findOne({ _id: asObjectId(questionId) }, { wonBy: 1 }).lean(),
+    ]);
+    const aliased = withBadgeAliases(bindings, allGuesses);
+    const guesses = aliased.guesses;
+    const attempts = withBadgeAliases(bindings, allAttempts).guesses;
 
     const guessByPair = new Map<string, string | null>();
     for (const guess of guesses) {
       if (!guess.pairName) continue;
       guessByPair.set(guess.pairName, (guess.slotLabel as string | undefined) ?? null);
     }
+    // The last wrong try of each badge, for badges that never found the answer.
+    const lastAttemptByPair = new Map<string, { slotLabel: string | null; at: number }>();
+    for (const attempt of attempts) {
+      if (!attempt.pairName) continue;
+      const at = new Date((attempt as unknown as { createdAt?: Date }).createdAt ?? 0).getTime();
+      const seen = lastAttemptByPair.get(attempt.pairName);
+      if (!seen || at >= seen.at) {
+        lastAttemptByPair.set(attempt.pairName, { slotLabel: (attempt.slotLabel as string | undefined) ?? null, at });
+      }
+    }
 
-    const bindings = await PairBinding.find(
-      { gameId: asObjectId(gameId) },
-      { pairName: 1, stationName: 1, joined: 1 },
-    ).lean();
-
+    const wonBy = question?.wonBy?.pairName ?? undefined;
     const correctSlotLabel = correct.slotLabel as string;
-    const results = playersWhoTookPart(bindings, guesses).map((player) => {
-      const slotLabel = guessByPair.get(player.pairName) ?? null;
+    const results = playersWhoTookPart(aliased.bindings, [...guesses, ...attempts]).map((player) => {
+      const guessed = guessByPair.has(player.pairName);
+      const tried = lastAttemptByPair.get(player.pairName);
+      const slotLabel = guessed ? (guessByPair.get(player.pairName) ?? null) : (tried?.slotLabel ?? null);
+      const tooSlow = wonBy !== undefined && player.pairName !== wonBy && !guessed && !tried;
       return {
         pairName: player.pairName,
         stationName: player.stationName,
         badgeName: player.pairName,
         slotLabel,
-        isCorrect: slotLabel === correctSlotLabel,
+        isCorrect: guessed && slotLabel === correctSlotLabel,
+        ...(tooSlow ? { tooSlow: true as const } : {}),
       };
     });
 
@@ -1360,6 +2092,7 @@ export class GameDataRepository {
       gameId,
       questionId,
       correctSlotLabel,
+      ...(wonBy !== undefined ? { wonBy } : {}),
       results,
     };
   }
@@ -1385,7 +2118,13 @@ export class GameDataRepository {
       guessFilter['createdAt'] = { $gte: game.startedAt };
     }
 
-    const guesses = await Guess.find(guessFilter).lean();
+    const bindings = await PairBinding.find(
+      { gameId: asObjectId(gameId) },
+      { pairName: 1, stationName: 1, replacesBadgeNames: 1 },
+    ).lean();
+    // A swapped player's guesses on the broken badge count for the spare (hardware-failures.md 4.6).
+    const aliased = withBadgeAliases(bindings, await Guess.find(guessFilter).lean());
+    const guesses = aliased.guesses;
     const optionIds = [
       ...new Set(
         guesses
@@ -1411,12 +2150,7 @@ export class GameDataRepository {
       correctByPair.set(guess.pairName, (correctByPair.get(guess.pairName) ?? 0) + 1);
     }
 
-    const bindings = await PairBinding.find(
-      { gameId: asObjectId(gameId) },
-      { pairName: 1, stationName: 1 },
-    ).lean();
-
-    const scores = gamePlayers(bindings, guesses)
+    const scores = gamePlayers(aliased.bindings, guesses)
       .map((player) => ({
         pairName: player.pairName,
         stationName: player.stationName,
@@ -1441,7 +2175,7 @@ export class GameDataRepository {
    * missing either are dropped rather than emitted half-formed.
    */
   async getGameExportData(gameId: string): Promise<GameExportData | null> {
-    const { Game, Question, AnswerOption, Guess } = this.mongoService.getModels();
+    const { Game, Question, AnswerOption, Guess, GuessAttempt } = this.mongoService.getModels();
     const game = await Game.findById(asObjectId(gameId)).lean();
     if (!game) {
       return null;
@@ -1465,7 +2199,23 @@ export class GameDataRepository {
     if (game.startedAt) {
       guessFilter['createdAt'] = { $gte: game.startedAt };
     }
-    const guesses = await Guess.find(guessFilter).lean();
+    const [guesses, attempts] = await Promise.all([
+      Guess.find(guessFilter).lean(),
+      GuessAttempt.find(guessFilter).lean(),
+    ]);
+    const exportRow = (row: (typeof guesses)[number] | (typeof attempts)[number]): GameExportGuess[] => {
+      if (!row.pairName || !row.slotLabel) return [];
+      return [
+        {
+          id: (row._id as Types.ObjectId).toString(),
+          questionId: (row.questionId as Types.ObjectId).toString(),
+          badgeName: row.pairName,
+          stationName: row.stationName ?? null,
+          slotLabel: row.slotLabel as string,
+          createdAt: (row as unknown as { createdAt: Date }).createdAt.toISOString(),
+        },
+      ];
+    };
 
     return {
       id: (game._id as Types.ObjectId).toString(),
@@ -1505,19 +2255,8 @@ export class GameDataRepository {
             : null,
         };
       }),
-      guesses: guesses.flatMap((g) => {
-        if (!g.pairName || !g.slotLabel) return [];
-        return [
-          {
-            id: (g._id as Types.ObjectId).toString(),
-            questionId: (g.questionId as Types.ObjectId).toString(),
-            badgeName: g.pairName,
-            stationName: g.stationName ?? null,
-            slotLabel: g.slotLabel as string,
-            createdAt: (g as unknown as { createdAt: Date }).createdAt.toISOString(),
-          },
-        ];
-      }),
+      guesses: guesses.flatMap(exportRow),
+      attempts: attempts.flatMap(exportRow),
     };
   }
 
@@ -1537,6 +2276,7 @@ export class GameDataRepository {
       title: g.title,
       state: g.state as GameState,
       kind: (g.kind ?? 'class') as GameKind,
+      ...roundSettingsOf(g),
       createdAt: (g as unknown as { createdAt: Date }).createdAt.toISOString(),
       startedAt: g.startedAt ? g.startedAt.toISOString() : null,
       endedAt: g.endedAt ? g.endedAt.toISOString() : null,
@@ -1583,12 +2323,15 @@ export class GameDataRepository {
     }
 
     const boundPairs = await PairBinding.find({ gameId: asObjectId(gameId) }).lean();
+    const remixedFromId = game.origin?.remixedFromGameId as Types.ObjectId | null | undefined;
+    const remixedFrom = remixedFromId ? await Game.findById(remixedFromId, { title: 1 }).lean() : null;
 
     return {
       id: (game._id as Types.ObjectId).toString(),
       title: game.title,
       state: game.state as GameState,
       kind: (game.kind ?? 'class') as GameKind,
+      ...roundSettingsOf(game),
       leitner: game.leitner
         ? {
             playerId: (game.leitner.playerId as Types.ObjectId).toString(),
@@ -1597,11 +2340,21 @@ export class GameDataRepository {
             scope: game.leitner.scope as LeitnerScope,
           }
         : null,
+      origin: game.origin
+        ? {
+            kind: game.origin.kind as GameOrigin['kind'],
+            contentSourceId: game.origin.contentSourceId ? (game.origin.contentSourceId as Types.ObjectId).toString() : null,
+            draftId: (game.origin.draftId as Types.ObjectId).toString(),
+            remixedFromGameId: remixedFromId ? remixedFromId.toString() : null,
+            remixedFromTitle: remixedFrom?.title ?? null,
+          }
+        : null,
       exportError: game.exportError ?? null,
       exportAttemptedAt: game.exportAttemptedAt ? game.exportAttemptedAt.toISOString() : null,
       createdAt: (game as unknown as { createdAt: Date }).createdAt.toISOString(),
       startedAt: game.startedAt ? game.startedAt.toISOString() : null,
       endedAt: game.endedAt ? game.endedAt.toISOString() : null,
+      pause: game.state === 'paused' ? pauseFromStored(game.pause as StoredPause) : null,
       questions: questions.map((q) => {
         const qid = (q._id as Types.ObjectId).toString();
         const opts = (optsByQuestion.get(qid) ?? [])
@@ -1615,6 +2368,7 @@ export class GameDataRepository {
           state: q.state,
           closedAt: q.closedAt ? q.closedAt.toISOString() : null,
           guessCount: guessCounts.get(qid) ?? 0,
+          wonBy: q.wonBy?.pairName ?? null,
           answerOptions: opts.map((o) => ({
             id: (o._id as Types.ObjectId).toString(),
             slotLabel: o.slotLabel as SlotLabel,
@@ -1666,6 +2420,7 @@ export class GameDataRepository {
         state: q.state,
         closedAt: q.closedAt ? q.closedAt.toISOString() : null,
         guessCount: guessCounts.get(qid) ?? 0,
+        wonBy: q.wonBy?.pairName ?? null,
         answerOptions: opts.map((o) => ({
           id: (o._id as Types.ObjectId).toString(),
           slotLabel: o.slotLabel as SlotLabel,

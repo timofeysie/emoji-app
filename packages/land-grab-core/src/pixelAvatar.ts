@@ -1,7 +1,7 @@
 /**
  * Pure helpers for the player's custom 8x8 pixel-art avatar. Kept separate from
  * `PixelAvatarEditor` (the React UI) and the Phaser texture code in
- * `LandGrabDemo.tsx` so the grid shape/validation can be unit tested on its own —
+ * `LandGrabScene.ts` so the grid shape/validation can be unit tested on its own —
  * same split as `botProfile.ts` / `BotProfilePanel.tsx`.
  */
 

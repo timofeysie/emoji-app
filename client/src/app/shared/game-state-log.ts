@@ -15,6 +15,7 @@ export const GAME_STATE_LABELS = {
   card_scanned: 'Card scanned',
   correct: 'Correct answer',
   wrong: 'Wrong answer',
+  too_slow: 'Too slow — another badge won the round',
   question_closed: 'Question closed',
   game_ended: 'Game ended',
   winner: 'Game winner',

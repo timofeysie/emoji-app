@@ -9,6 +9,7 @@ locals {
     { name = "COGNITO_REGION", value = var.cognito_region },
     { name = "COGNITO_USER_POOL_ID", value = var.cognito_user_pool_id },
     { name = "COGNITO_APP_CLIENT_ID", value = var.cognito_app_client_id },
+    { name = "LAND_GRAB_HOST", value = var.land_grab_host },
   ]
 
   # Both staging secrets are stored as JSON key/value pairs of the form

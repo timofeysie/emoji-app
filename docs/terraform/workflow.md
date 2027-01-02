@@ -21,7 +21,9 @@ grep -E 'image_uri|_enabled' infra/terraform/envs/staging/terraform.tfvars
 
 cd infra/terraform/envs/staging
 terraform apply
-terraform plan  
+terraform plan
+curl -s https://emoji-staging.kogs.link/api/version         # should be the new build
+curl -i -X POST https://emoji-staging.kogs.link/api/games   # should be 401
 ```
 
 From `develop` onto staging and then into `main`.
@@ -180,6 +182,100 @@ shows a new task definition with three more `secrets` entries.
 
 To change the values later, use `put-secret-value` with the same
 `--secret-string`, then restart the service (see Gotchas).
+
+## LandGrab multiplayer
+
+LandGrab runs inside the emoji-app server, so it deploys with the same image and the same steps 1–3
+above. There are no extra build arguments, secrets or Cognito URLs. This section covers what is
+different: the checks, and getting the app onto phones.
+
+| Who | Where |
+| --- | --- |
+| Players, in a browser | <https://landgrab.kogs.link> |
+| Players, in the Android app | The same server, built into the app |
+| Referee | <https://emoji-staging.kogs.link/land-grab>, signed in |
+
+### A. Deploy the server
+
+- [ ] Do steps 1–3 above. The first time, the plan also shows `landgrab.kogs.link` on the certificate,
+  a second DNS record, and `LAND_GRAB_HOST` in the task definition.
+- [ ] Run the usual smoke test, then:
+
+```zsh
+curl -sS https://landgrab.kogs.link/ | grep -o '<title>.*</title>'   # <title>LandGrab</title>
+curl -sS https://landgrab.kogs.link/api/land-grab/games              # {"games":[]}
+```
+
+**Every deploy or restart ends all LandGrab games**, because they are only in memory. Don't do either
+during a match or a load test.
+
+### B. Load test
+
+- [ ] Run the load test in [`steps.md`](../landgrab/multiplayer/steps.md#4-staging-and-delay-test),
+  while nobody is playing.
+
+### C. Put the app on Android phones
+
+Needs the EAS CLI and sign-in from [`expo.md`](../landgrab/deployments/expo.md#before-you-start).
+
+- [ ] Build the game into the app, with the server address. Without the address, the app has no
+  **Play online** button.
+
+```zsh
+# from the repo root
+VITE_LAND_GRAB_SERVER_URL=https://landgrab.kogs.link npm run sync:land-grab-mobile
+grep -c "https://landgrab.kogs.link" apps/land-grab-mobile/src/generated/landGrabHtml.ts   # 1
+```
+
+- [ ] Build the APK in the cloud. It ends with a link and a QR code.
+
+```zsh
+cd apps/land-grab-mobile
+eas build --platform android --profile preview
+cd -
+```
+
+- [ ] On each phone, scan the QR code, download the APK, and accept the "install unknown apps" prompt.
+  It installs over the old version and keeps the player's name and avatar.
+
+### D. Play on two phones
+
+- [ ] On both phones, open LandGrab and check that the home page has **Play online**.
+- [ ] As the referee, on a computer: create a game and choose **Open for Joining**.
+- [ ] On both phones: **Play online**, pick the game, **Join**.
+- [ ] Referee: **Start**. Bots fill the other six places.
+- [ ] Check that turns land where you expect, and that each phone sees the other's boat.
+- [ ] Put one phone on mobile data, and play again.
+- [ ] Turn on airplane mode for about 15 seconds: a bot steers, then the player gets the boat back.
+- [ ] Referee: **End Round**. Both phones show the results.
+- [ ] Look at the late inputs in the server log:
+
+```zsh
+aws logs tail /ecs/emoji-staging-task --since 30m --region ap-southeast-2 | grep round_ended
+```
+
+The app can't show the delay figures. To see them, open `https://landgrab.kogs.link/?stats` in Chrome
+on the same phone.
+
+### What to redo after a change
+
+| Changed | New image (A) | New APK (C) |
+| --- | --- | --- |
+| `server/`, or the referee pages in `client/` | Yes | No |
+| `TICK_MS` | Yes | Only for offline practice: online, the app follows the server |
+| `apps/land-grab-web` | Yes, for browsers | Yes |
+| The rest of `packages/land-grab-core`, or `land-grab-protocol` | Yes | Yes |
+| `apps/land-grab-mobile` | No | Yes |
+
+### LandGrab problems
+
+| Symptom | Cause / fix |
+| --- | --- |
+| `landgrab.kogs.link` shows emoji-app | The image is older than this feature, or `LAND_GRAB_HOST` is missing from the task definition. |
+| No **Play online** in the app | It was synced without `VITE_LAND_GRAB_SERVER_URL`. Redo C. |
+| The app says "Can't connect" | Staging is down or destroyed. Try the smoke test in A. |
+| The game isn't in the list on the phones | The referee hasn't chosen **Open for Joining**, or the server restarted and the game is gone. |
+| "Update LandGrab to play online" | The app and server have different protocol versions. Redo A and C. |
 
 ## Save money when you're done
 

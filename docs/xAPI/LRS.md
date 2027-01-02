@@ -265,6 +265,23 @@ Example:
 }
 ```
 
+#### Wrong tries ("Keep trying" games)
+
+In a game with **Keep trying** on, a wrong scan doesn't use up the badge's
+answer: it is stored as a `GuessAttempt`, and the badge can scan again
+(`../real-time-game/only-one-correct-answer-option.md`, D8).
+
+- Each try gets its own `answered` statement with `result.success: false`.
+  Its `id` is the UUID v5 of `{gameId}:{attemptId}:attempt`, so it never
+  clashes with a guess's `answered` id, and re-export stays idempotent.
+- A badge that had tries in a round gets `ext/attempt` (1, 2, …, in time
+  order, with its final answer last) on all its `answered` statements for that
+  round. Missing means the first scan.
+- `assessed` (learning-object observation): **one per badge per round, from
+  its first scan**. Three wrong tries and then the right answer count as one
+  failure.
+- The `scored` statement doesn't change: it counts correct guesses only.
+
 ### `scored` statement (one per player per game)
 
 | Field | Source |

@@ -13,6 +13,7 @@
 | 8 | Scoring + results + platform icons | ✅ done — see `8-scoring.md` |
 | 9 | NFC card group management UI | 🔲 planned |
 | 10 | Multi-badge (Mode 2) | ✅ done — hardware check pending |
+| 11 | Hardware failure alerts (NFC reader, lost badge, lost controller pause the game) | ✅ done — see [`../hardware/hardware-failures.md`](../hardware/hardware-failures.md) |
 | — | Access-control foundations: `/api/*` (referee login), `/api/public/*` (spectator share code), `/api/device/*`, WebSocket split | ⏸ deferred until funded — Step 0 of [`../xAPI/xapi-export-plan.md`](../xAPI/xapi-export-plan.md); design in [`../xAPI/security.md`](../xAPI/security.md) |
 
 ---
@@ -489,6 +490,44 @@ as a separate mode.
 User-facing summary: `game-modes.md` Mode 2. Device setup:
 `rainbow-connection/python/emoji-os/project/controller-setup.md` and
 `badge-setup.md`.
+
+---
+
+## Step 11 — Hardware failure alerts (done)
+
+Plan and as-built notes:
+[`../hardware/hardware-failures.md`](../hardware/hardware-failures.md).
+User-facing summary: [`game-modes.md` → Hardware problems](./game-modes.md#hardware-problems).
+
+If a badge bound to a running game loses its NFC reader, drops off
+Bluetooth, or its controller stops reporting, the game pauses itself
+(`pause.reason: 'hardware'`) and the referee gets a dialog to fix the
+badge, swap the player to a spare, remove them, resume anyway or end the
+game. In the lobby the referee is warned and Start is refused until it is
+fixed. The game never resumes by itself.
+
+| Layer | What was added |
+| --- | --- |
+| Pico (0.6.x) | NFC health probe (VersionReg every 3 s) and re-init; `HW:nfc=<ok\|failed\|missing>[;err=]` notify every 5 s and on change; struck-through `?`; `GAME:paused` pause bars |
+| Zero (0.9.x) | Parses `HW:` → `nfcStatus` / `nfcError` in `POST /api/status`; 15 s no-report watchdog; acknowledged `STATUS` heartbeat that drops a silent badge after two misses; `game.paused` / `game.resumed`; holds `GAME:*` and emoji commands while paused; `PAUSED: REFEREE` / `PAUSED: HARDWARE` on the LCD |
+| Server | `HardwareWatchService` (faults, 5 s grace for a dropped link, auto-pause), `pause` on the game, `game.hardware.changed`, `GET /games/:id/hardware`, 409 + `ignoreHardware` on Start / Resume, badge swap and remove player, `submitGuess` rejects unless `active`, `pauseReason` in the station snapshot |
+| React | NFC icon and orange / red badge names on the Badges page, `HardwareProblemDialog`, "N hardware problems" chip, the reason in the paused banner |
+
+New wire messages and events:
+
+| Message | Direction | Payload |
+| --- | --- | --- |
+| `HW:nfc=…` | Pico → Zero (BLE notify) | `nfc=ok\|failed\|missing`, optional `err=` (`EIO`, `ver:0x00`, …) |
+| `STATUS` | Zero → Pico (BLE write) | Link heartbeat every 5 s, acknowledged |
+| `POST /api/status` | Zero → server | + `nfcStatus`, `nfcError` |
+| `game.paused` | server → stations | `{ gameId, reason: 'referee' \| 'hardware', serverTime }` |
+| `game.resumed` | server → stations | `{ gameId, serverTime }` |
+| `game.hardware.changed` | server → dashboard | `{ gameId, faults, warnings }` |
+| `controller.welcome` / `GET /api/pairs/:name` | server → station | + `pauseReason` while paused |
+
+Still to do: run the hardware checks in `hardware-failures.md` on devices
+(unplug a reader, power off a badge, turn off a controller, during a lobby
+and an active game).
 
 ---
 

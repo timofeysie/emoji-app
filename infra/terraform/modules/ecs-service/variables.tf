@@ -186,3 +186,9 @@ variable "cognito_region" {
   description = "Region of the Cognito User Pool (often the same as aws_region but kept separate for portability)."
   type        = string
 }
+
+variable "land_grab_host" {
+  description = "Hostname on which the server shows the LandGrab player page instead of emoji-app. Empty to turn it off."
+  type        = string
+  default     = ""
+}

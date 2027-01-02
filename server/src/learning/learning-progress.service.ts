@@ -5,12 +5,14 @@ import type { PlayerSummary } from '../persistence/player.repository';
 import { loadLrsConfigFromEnv, LrsRequestError } from '../xapi/lrs-client';
 import {
   chapterLearningObjects,
-  getBookContent,
+  chapterPatternObjects,
+  describeLearningObject,
   UnknownBookError,
   UnknownChapterError,
   UnregisteredSensesError,
   type BookContent,
 } from './book-content';
+import { BookContentService } from './book-content.service';
 import {
   buildProgress,
   DEFAULT_LEITNER_CONFIG,
@@ -93,15 +95,18 @@ export function countByAspect(tracks: readonly ProgressTrack[], aspects: readonl
  */
 @Injectable()
 export class LearningProgressService {
-  constructor(private readonly gameDataRepository: GameDataRepository) {}
+  constructor(
+    private readonly gameDataRepository: GameDataRepository,
+    private readonly bookContent: BookContentService,
+  ) {}
 
   /**
    * @throws UnknownBookError, UnknownChapterError, UnregisteredSensesError,
    *   LrsNotConfiguredError, LrsRequestError (see `sendProgressError`)
    */
   async forChapter(player: PlayerSummary, query: ProgressQuery): Promise<ChapterProgress> {
-    const content = getBookContent(query.book);
-    const objects = chapterLearningObjects(content, query.chapter);
+    const content = await this.bookContent.getBookContent(query.book);
+    const objects = [...chapterLearningObjects(content, query.chapter), ...chapterPatternObjects(content, query.chapter)];
     const evidence = await this.evidence(player, content);
 
     const { tracks, summary } = buildProgress({
@@ -125,12 +130,12 @@ export class LearningProgressService {
       summary,
       byAspect: countByAspect(tracks, query.aspects),
       tracks: tracks.map((track) => {
-        const sense = content.senseById.get(track.learningObjectId);
+        const described = describeLearningObject(content, track.learningObjectId);
         return {
           ...track,
-          kind: sense?.kind ?? null,
-          word: sense?.word ?? null,
-          gloss: glossById.get(track.learningObjectId) ?? sense?.gloss ?? null,
+          kind: described?.kind ?? null,
+          word: described?.word ?? null,
+          gloss: glossById.get(track.learningObjectId) ?? described?.gloss ?? null,
         };
       }),
     };
@@ -141,14 +146,14 @@ export class LearningProgressService {
    * @throws UnknownBookError, LrsNotConfiguredError, LrsRequestError
    */
   async forBook(player: PlayerSummary, query: Omit<ProgressQuery, 'chapter' | 'scope'>): Promise<BookProgress> {
-    const content = getBookContent(query.book);
+    const content = await this.bookContent.getBookContent(query.book);
     const evidence = await this.evidence(player, content);
 
     const chapters: BookProgress['chapters'] = [];
     for (const chapter of [...content.chapters.keys()].sort((a, b) => Number(a) - Number(b))) {
       let objects;
       try {
-        objects = chapterLearningObjects(content, chapter);
+        objects = [...chapterLearningObjects(content, chapter), ...chapterPatternObjects(content, chapter)];
       } catch (error) {
         // A chapter that isn't fully registered has no progress yet; the others still do.
         if (error instanceof UnregisteredSensesError) continue;

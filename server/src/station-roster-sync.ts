@@ -5,7 +5,7 @@ import {
   type StationRosterChange,
 } from './persistence/game-data.repository';
 import { QuestionCloser } from './question-closer';
-import { LeitnerFlowService } from './learning/leitner-flow.service';
+import { RoundFlowService } from './games/round-flow.service';
 
 /** Tell dashboards a game's bindings changed so they refetch it. */
 export function broadcastBindingsChanged(
@@ -20,6 +20,40 @@ export function broadcastBindingsChanged(
     removed: change.removed ?? [],
     serverTime: new Date().toISOString(),
   });
+}
+
+/**
+ * Send a station the `controller.welcome` snapshot its Zero applies on
+ * reconnect (GET /api/pairs/:pairName): game, state, open round and each
+ * badge's join. Never throws: a Zero that misses it fetches it on reconnect.
+ */
+export async function sendBindingSnapshot(
+  gameDataRepository: GameDataRepository,
+  badgeStateService: BadgeStateService,
+  pairName: string,
+  logger: Pick<Logger, 'warn'>,
+): Promise<void> {
+  try {
+    const snapshot = await gameDataRepository.getBinding(pairName);
+    if (!snapshot) {
+      return;
+    }
+    badgeStateService.sendToPairNames([snapshot.stationName], {
+      type: 'controller.welcome',
+      pairName: snapshot.stationName,
+      gameId: snapshot.gameId,
+      state: snapshot.state,
+      joined: snapshot.joined,
+      openQuestionId: snapshot.openQuestionId,
+      readyForNextQuestion: snapshot.readyForNextQuestion,
+      roundsComplete: snapshot.roundsComplete,
+      pauseReason: snapshot.pauseReason,
+      players: snapshot.players,
+      serverTime: new Date().toISOString(),
+    });
+  } catch (error) {
+    logger.warn(`Could not send binding snapshot to '${pairName}': ${String(error)}`);
+  }
 }
 
 /** Log a roster sync and broadcast it when bindings changed. */
@@ -52,9 +86,9 @@ export class StationRosterSync implements OnModuleInit {
   constructor(
     private readonly badgeStateService: BadgeStateService,
     private readonly gameDataRepository: GameDataRepository,
-    leitnerFlow?: LeitnerFlowService,
+    roundFlow?: RoundFlowService,
   ) {
-    this.questionCloser = new QuestionCloser(gameDataRepository, badgeStateService, leitnerFlow);
+    this.questionCloser = new QuestionCloser(gameDataRepository, badgeStateService, roundFlow);
   }
 
   onModuleInit(): void {
